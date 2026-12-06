@@ -97,11 +97,12 @@ by adding the `bin` directory to your `PATH`. The script always runs the source
 code checked out in this repository, so after pulling the latest changes (`git
 pull`), the next run uses them without re-installing the package. Only changes
 of dependencies (`requirements.txt`) require updating the virtual environment.
-To know which version is being run, print the version with its Git commit:
+To know which version is being run, print the version with its Git commit (hash
+and date, in local time):
 
 ```
 $ finance-toolkit.sh --version
-finance-toolkit 1.4.0 (commit 6563e61)
+finance-toolkit 1.4.0 (commit c664521, 2026-12-06 13:45:40)
 ```
 
 Create a new directory for storing your finance data. It's recommended to store
