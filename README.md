@@ -5,7 +5,7 @@
 Finance Toolkit is a command line interface (CLI) that helps you to better understand your personal finance situation by collecting
 data from different companies. Currently,
 
-* It supports 4 banks (see table below).
+* It supports 5 banks (see table below).
 * It supports multiple currencies, e.g. EUR (€) and USD ($).
 * It supports auto-completion, which completes metadata (type and categories) automatically for you.
 * It supports multiple users, ideal for a single person or family.
@@ -15,6 +15,7 @@ data from different companies. Currently,
 | [BNP Paribas](https://mabanque.bnpparibas) | Supported | Supported | You can download the CSV files from BNP Paribas' website and use Finance Toolkit to integrate the data. |
 | [Boursorama](https://www.boursorama.com) | Supported | Supported | You can download the CSV files from Boursorama's website and use Finance Toolkit to integrate the data. |
 | [Revolut](https://www.revolut.com) | Supported | Supported | You can download the CSV files from Revolut's website and use Finance Toolkit to integrate the data. |
+| [Caisse d'Epargne](https://www.caisse-epargne.fr) | Supported | - | You can download the CSV files from Caisse d'Epargne's website and use Finance Toolkit to integrate the data. However, the CSV files do not contain the balance of your accounts. See [Caisse d'Epargne](docs/caisse-epargne.md). |
 | [Fortuneo](https://www.fortuneo.fr) | Supported | - | You can download the CSV files from Fortuneo's website and use Finance Toolkit to integrate the data. However, Fortuneo does not provide an account statement so Finance Toolkit does not know the balance of your accounts. |
 | Other | - | Partially supported | Declare your account and enter the balance manually in Finance Toolkit. We use this approach for companies like [October](https://october.eu), [Degiro](https://www.degiro.com), and [E\*Trade](https://us.etrade.com/). |
 
