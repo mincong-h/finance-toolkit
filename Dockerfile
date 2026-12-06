@@ -4,6 +4,11 @@ COPY . /app/finance-toolkit/
 RUN pip install --upgrade setuptools pip
 RUN python setup.py install
 
+# Git commit printed by `finance-toolkit --version`, provided by bin/docker-build.sh
+# because the `.git` directory is not copied into the image (see .dockerignore).
+ARG FTK_GIT_COMMIT
+ENV FTK_GIT_COMMIT=${FTK_GIT_COMMIT}
+
 VOLUME ["/data/source", "/data/target"]
 ENV DOWNLOAD_DIR=/data/source
 ENV FINANCE_ROOT=/data/target

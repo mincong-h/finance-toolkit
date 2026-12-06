@@ -8,6 +8,7 @@ Usage:
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
   finance-toolkit [options] move
+  finance-toolkit --version
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
@@ -20,6 +21,7 @@ Arguments:
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
   -X --debug               Enable debugging logs. Default: false.
+  --version                Print the version and the Git commit of the code being run.
 
 """
 
@@ -29,12 +31,18 @@ from pathlib import Path
 from docopt import docopt
 
 from .tx import Configurator, merge, move, convert
+from .version import version_string
 
 import logging
 
 
 def main():
     args = docopt(__doc__)
+
+    if args["--version"]:
+        # Handled before loading the configuration, which is not needed here.
+        print(version_string())
+        return
 
     if "--debug" in args:
         logging.basicConfig(level=logging.DEBUG)

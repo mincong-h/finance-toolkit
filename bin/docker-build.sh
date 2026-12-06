@@ -11,6 +11,7 @@ tag="v${pipeline_id}-${short_commit}"
 docker buildx build \
   --tag "mc144/finance-toolkit:${tag}" \
   --tag "mc144/finance-toolkit:latest" \
+  --build-arg "FTK_GIT_COMMIT=${short_commit}" \
   --platform linux/amd64,linux/arm64 \
   --push \
   "$project_dir"
