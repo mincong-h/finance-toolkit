@@ -80,6 +80,62 @@ Date,Label,Amount,Currency,Type,MainCategory,SubCategory
     assert b in summary.targets
 
 
+@pytest.mark.parametrize(
+    "account_type, tx_type",
+    [
+        ("LVA", "transfer"),  # Livret A
+        ("CDI", "credit"),  # Crédit Immobilier
+    ],
+)
+def test_bnp_pipeline_integrate_uncategorized_tx(cfg, account_type, tx_type):
+    # Given a file to be integrated, for an account whose transactions are not categorized
+    new_file = cfg.root_dir / "E0001234.csv"
+    new_file.write_text(
+        "this;is;balance;17/04/2026;line;2 000,00\n"
+        "16/04/2026;M;S;VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A;2 000,00\n"
+    )
+
+    # When integrating new lines
+    account = BnpAccount(account_type, "xxx", "****1234")
+    cfg.accounts.append(account)
+    BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
+
+    # Then the categories are empty, not "unknown"
+    assert (cfg.root_dir / "2026-04" / "2026-04.xxx.csv").read_text() == (
+        "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
+        f"2026-04-16,VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A,2000.0,EUR,{tx_type},,\n"
+    )
+
+
+def test_bnp_pipeline_integrate_transfer_categorized_by_autocomplete(cfg):
+    # Given a file to be integrated, for a Livret A account
+    new_file = cfg.root_dir / "E0001234.csv"
+    new_file.write_text(
+        "this;is;balance;17/04/2026;line;2 000,00\n"
+        "16/04/2026;M;S;VIR CPTE A CPTE RECU /MOTIF EPARGNE;2 000,00\n"
+    )
+    # And an auto-complete rule categorizing the transfer
+    cfg.autocomplete.append(
+        TxCompletion(
+            tx_type="transfer",
+            main_category="saving",
+            sub_category="livret",
+            regex=re.compile(r".*EPARGNE.*"),
+        )
+    )
+
+    # When integrating new lines
+    account = BnpAccount("LVA", "xxx", "****1234")
+    cfg.accounts.append(account)
+    BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
+
+    # Then the categories of the auto-complete rule are kept
+    assert (cfg.root_dir / "2026-04" / "2026-04.xxx.csv").read_text() == (
+        "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
+        "2026-04-16,VIR CPTE A CPTE RECU /MOTIF EPARGNE,2000.0,EUR,transfer,saving,livret\n"
+    )
+
+
 def test_bnp_balance_pipeline_insert_balance(cfg):
     # Given an existing CSV file with 2 rows
     csv = cfg.root_dir / "balance.xxx.csv"
