@@ -34,7 +34,7 @@ Usage:
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
-  finance-toolkit [options] move
+  finance-toolkit [options] move [--month YYYY-MM]
   finance-toolkit --version
 
 Arguments:
@@ -47,6 +47,8 @@ Arguments:
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
+  -m --month YYYY-MM       With 'move', only move the transactions of the given month, e.g.
+                           2026-11. Balances and exchange rates are moved for all dates.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 ```
@@ -153,6 +155,14 @@ Targets:
 - /path/to/finance/2019-12/2019-12.astark-FTN-CHQ.csv
 - /path/to/finance/balance.credit-BNP-P15.csv
 Finished.
+```
+
+To move only the transactions of a given month, use the option `--month` (or
+`-m`) with the month in format `YYYY-MM`. The transactions of the other months
+are skipped, while the balances and exchange rates are moved for all dates:
+
+```sh
+finance-toolkit move --month 2026-11
 ```
 
 ## Currency
