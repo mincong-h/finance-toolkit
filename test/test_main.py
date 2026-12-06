@@ -5,14 +5,17 @@ from pathlib import Path
 import pytest
 import sys
 
+from finance_toolkit import __version__
 from finance_toolkit.__main__ import main
+from finance_toolkit.version import version_string
 
 CURRENT_USAGE = """Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
-  finance-toolkit [options] move"""
+  finance-toolkit [options] move
+  finance-toolkit --version"""
 
 CURRENT_HELP = f"""\
 Finance Toolkit, a command line interface (CLI) that helps you to better understand your personal
@@ -31,6 +34,7 @@ Arguments:
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
   -X --debug               Enable debugging logs. Default: false.
+  --version                Print the version and the Git commit of the code being run.
 """
 
 
@@ -49,6 +53,18 @@ def test_help(capsys, arg):
         main()
     captured = capsys.readouterr()
     assert captured.out == CURRENT_HELP
+
+
+def test_version(capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["finance-toolkit", "--version"])
+    # The configuration is not needed to print the version: this folder does not exist
+    monkeypatch.setenv("FINANCE_ROOT", str(tmp_path / "missing"))
+
+    main()
+
+    captured = capsys.readouterr()
+    assert captured.out == f"{version_string()}\n"
+    assert captured.out.startswith(f"finance-toolkit {__version__} (commit ")
 
 
 def test_invalid_argument():

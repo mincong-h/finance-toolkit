@@ -31,17 +31,24 @@ finance situation by collecting data from different companies.
 
 Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
+  finance-toolkit [options] convert
+  finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
   finance-toolkit [options] move
+  finance-toolkit --version
 
 Arguments:
-  cat|categories   Print all categories, or categories starting with the given prefix.
-  merge            Merge staging data.
-  move             Import data from $HOME/Downloads directory.
+  cat|categories      Print all categories, or categories starting with the given prefix.
+  move                Import data from $HOME/Downloads directory.
+  convert             Convert data from one currency to another based on the exchange rates. The
+                      base currency is euro (EUR) and cannot be changed for now.
+  merge               Merge staging data.
+  convert-and-merge   Running the 'convert' and 'merge' commands sequentially.
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
   -X --debug               Enable debugging logs. Default: false.
+  --version                Print the version and the Git commit of the code being run.
 ```
 
 ## Install
@@ -83,6 +90,18 @@ python setup.py install
 
 # Disable virtual environment
 deactivate
+```
+
+Then run Finance Toolkit with the wrapper script `bin/finance-toolkit.sh`, e.g.
+by adding the `bin` directory to your `PATH`. The script always runs the source
+code checked out in this repository, so after pulling the latest changes (`git
+pull`), the next run uses them without re-installing the package. Only changes
+of dependencies (`requirements.txt`) require updating the virtual environment.
+To know which version is being run, print the version with its Git commit:
+
+```
+$ finance-toolkit.sh --version
+finance-toolkit 1.4.0 (commit 6563e61)
 ```
 
 Create a new directory for storing your finance data. It's recommended to store
