@@ -152,7 +152,7 @@ def test_git_commit_ignores_empty_env_var(tmp_path, monkeypatch):
 
 def test_commit_str_with_time():
     commit_time = datetime(2024, 1, 2, 4, 4, 5, tzinfo=timezone(timedelta(hours=1)))
-    assert str(Commit("abc1234", commit_time)) == "abc1234, 2024-01-02 04:04:05 +0100"
+    assert str(Commit("abc1234", commit_time)) == "abc1234, 2024-01-02 04:04:05"
 
 
 def test_commit_str_without_time():
@@ -163,7 +163,7 @@ def test_version_string_from_source_in_local_time(repo, paris_time_zone):
     commit_hash = git(repo, "rev-parse", "--short", "HEAD")
     assert (
         version_string(repo / "finance_toolkit")
-        == f"finance-toolkit {__version__} (commit {commit_hash}, 2024-01-02 04:04:05 +0100)"
+        == f"finance-toolkit {__version__} (commit {commit_hash}, 2024-01-02 04:04:05)"
     )
 
 
@@ -172,7 +172,7 @@ def test_version_string_from_env_vars_in_local_time(tmp_path, monkeypatch, paris
     monkeypatch.setenv(COMMIT_TIME_ENV_VAR, COMMIT_TIMESTAMP)
     assert (
         version_string(tmp_path)
-        == f"finance-toolkit {__version__} (commit abc1234, 2024-01-02 04:04:05 +0100)"
+        == f"finance-toolkit {__version__} (commit abc1234, 2024-01-02 04:04:05)"
     )
 
 

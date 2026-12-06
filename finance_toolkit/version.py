@@ -20,12 +20,12 @@ COMMIT_TIME_ENV_VAR = "FTK_GIT_COMMIT_TIME"  # Unix timestamp of the committer d
 @dataclass(frozen=True)
 class Commit:
     hash: str  # short hash
-    time: Optional[datetime] = None  # committer date
+    time: Optional[datetime] = None  # committer date, in the local time zone
 
     def __str__(self) -> str:
         if self.time is None:
             return self.hash
-        return f"{self.hash}, {self.time:%Y-%m-%d %H:%M:%S %z}"
+        return f"{self.hash}, {self.time:%Y-%m-%d %H:%M:%S}"
 
 
 def _git(cwd: Path, *args: str) -> str:

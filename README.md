@@ -102,7 +102,7 @@ and date, in local time):
 
 ```
 $ finance-toolkit.sh --version
-finance-toolkit 1.4.0 (commit c664521, 2026-12-06 13:45:40 +0100)
+finance-toolkit 1.4.0 (commit c664521, 2026-12-06 13:45:40)
 ```
 
 Create a new directory for storing your finance data. It's recommended to store
