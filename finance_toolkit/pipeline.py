@@ -9,14 +9,11 @@ from pandas import DataFrame
 from .account import Account
 from .models import AccountPath, Configuration, Summary, TxType
 
-# Default category (main category, sub-category) of the transactions without category, i.e. not
-# matched by any auto-complete rule or matched by a rule without category (`cat: /`), for the types
-# which are not analyzed: transfers move money between accounts of the portfolio and credits
-# reimburse a loan. Other types default to "unknown/unknown".
-DEFAULT_CATEGORIES = {
-    TxType.TRANSFER.value: ("transfer", "transfer"),
-    TxType.CREDIT.value: ("credit", "credit"),
-}
+# Default category of the transactions not categorized by any auto-complete rule, to be categorized
+# by the user later. Only expenses are analyzed by category, to know where the money is spent, so
+# the transactions of other types keep an empty category instead, meaning undefined.
+UNKNOWN_CATEGORY = "unknown"
+UNCATEGORIZED_TYPES = [t.value for t in TxType if t != TxType.EXPENSE]
 
 
 class Pipeline(metaclass=ABCMeta):
@@ -41,9 +38,9 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
 
         # add custom columns if needed
         if "MainCategory" not in tx.columns:
-            tx["MainCategory"] = "unknown"
+            tx["MainCategory"] = UNKNOWN_CATEGORY
         if "SubCategory" not in tx.columns:
-            tx["SubCategory"] = "unknown"
+            tx["SubCategory"] = UNKNOWN_CATEGORY
         if "Type" not in tx.columns:
             tx["Type"] = ""
 
@@ -64,21 +61,20 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
 
     @staticmethod
     def apply_default_categories(tx: DataFrame) -> DataFrame:
-        """Replace a missing category with the default category of the transaction type.
+        """Clear the default category "unknown" of the transactions which are not expenses.
 
-        The category "unknown/unknown" marks transactions, such as expenses, to be categorized by
-        the user later, so that they can be merged without waiting. Transfers and credits are not
-        analyzed, so they get a default category of their own instead, when their category is
-        "unknown" or empty, e.g. set by an auto-complete rule with `cat: /`. The type is only known
-        after guessing it. Other categories set by auto-complete rules are kept.
+        The category "unknown/unknown" is set before guessing the type of the transactions. It
+        marks expenses to be categorized by the user later, so that they can be merged without
+        waiting. Other types, such as transfers and credits, are not analyzed by category, so their
+        category is left empty. Transactions without type keep "unknown/unknown", as they may be
+        expenses. Categories set by auto-complete rules are kept.
         """
-        main = tx["MainCategory"].fillna("")
-        sub = tx["SubCategory"].fillna("")
-        is_missing = ((main == "unknown") & (sub == "unknown")) | ((main == "") & (sub == ""))
-        for tx_type, (main_category, sub_category) in DEFAULT_CATEGORIES.items():
-            rows = is_missing & (tx["Type"] == tx_type)
-            tx.loc[rows, "MainCategory"] = main_category
-            tx.loc[rows, "SubCategory"] = sub_category
+        is_unknown = (tx["MainCategory"] == UNKNOWN_CATEGORY) & (
+            tx["SubCategory"] == UNKNOWN_CATEGORY
+        )
+        rows = is_unknown & tx["Type"].isin(UNCATEGORIZED_TYPES)
+        tx.loc[rows, "MainCategory"] = ""
+        tx.loc[rows, "SubCategory"] = ""
         return tx
 
     def append_transactions(self, csv: Path, new_transactions: DataFrame):

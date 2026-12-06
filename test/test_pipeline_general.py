@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from pandas.testing import assert_frame_equal
 
 from finance_toolkit.account import Account
-from finance_toolkit.pipeline import GeneralBalancePipeline
+from finance_toolkit.pipeline import GeneralBalancePipeline, TransactionPipeline
 
 
 def test_read_balance(cfg, tmpdir):
@@ -38,3 +39,29 @@ Date,Amount
         ],
     )
     assert_frame_equal(actual_balance_df, expected_balance_df)
+
+
+@pytest.mark.parametrize(
+    "tx_type, category, expected",
+    [
+        # Not categorized by any auto-complete rule: only expenses are categorized by the user later
+        ("expense", ("unknown", "unknown"), ("unknown", "unknown")),
+        ("", ("unknown", "unknown"), ("unknown", "unknown")),  # type not guessed, may be an expense
+        ("income", ("unknown", "unknown"), ("", "")),
+        ("transfer", ("unknown", "unknown"), ("", "")),
+        ("tax", ("unknown", "unknown"), ("", "")),
+        ("credit", ("unknown", "unknown"), ("", "")),
+        # Categorized by an auto-complete rule
+        ("expense", ("food", "restaurant"), ("food", "restaurant")),
+        ("transfer", ("saving", "monthly"), ("saving", "monthly")),
+        ("transfer", ("", ""), ("", "")),  # rule without category, i.e. `cat: /`
+    ],
+)
+def test_apply_default_categories(tx_type, category, expected):
+    tx = pd.DataFrame(
+        {"Type": [tx_type], "MainCategory": [category[0]], "SubCategory": [category[1]]}
+    )
+
+    actual = TransactionPipeline.apply_default_categories(tx)
+
+    assert (actual.loc[0, "MainCategory"], actual.loc[0, "SubCategory"]) == expected

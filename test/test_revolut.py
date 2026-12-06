@@ -208,7 +208,7 @@ Date,Amount,Currency
         == """\
 Date,Label,Amount,Currency,Type,MainCategory,SubCategory
 2021-01-01,This is an existing transaction,10.0,EUR,transfer,,
-2021-01-05,Payment from M  Huang Mincong,10.0,EUR,income,unknown,unknown
+2021-01-05,Payment from M  Huang Mincong,10.0,EUR,income,,
 """
     )
 
@@ -269,7 +269,7 @@ Date,Amount,Currency
         == """\
 Date,Label,Amount,Currency,Type,MainCategory,SubCategory
 2021-01-01,This is an existing transaction,10.0,EUR,transfer,,
-2021-01-05,Payment from M  Huang Mincong,10.0,EUR,income,unknown,unknown
+2021-01-05,Payment from M  Huang Mincong,10.0,EUR,income,,
 """
     )
 
@@ -339,6 +339,6 @@ Date,Amount,Currency
         == """\
 Date,Label,Amount,Currency,Type,MainCategory,SubCategory
 2024-01-02,This is an existing transaction,10.0,USD,transfer,,
-2024-01-05,Payment from M  Huang Mincong,10.0,USD,income,unknown,unknown
+2024-01-05,Payment from M  Huang Mincong,10.0,USD,income,,
 """
     )
