@@ -7,7 +7,15 @@ import pandas as pd
 from pandas import DataFrame
 
 from .account import Account
-from .models import AccountPath, Configuration, Summary
+from .models import AccountPath, Configuration, Summary, TxType
+
+# Default category (main category, sub-category) of the transactions not matched by any
+# auto-complete rule, for the types which are not analyzed: transfers move money between accounts
+# of the portfolio and credits reimburse a loan. Other types default to "unknown/unknown".
+DEFAULT_CATEGORIES = {
+    TxType.TRANSFER.value: ("transfer", "transfer"),
+    TxType.CREDIT.value: ("credit", "credit"),
+}
 
 
 class Pipeline(metaclass=ABCMeta):
@@ -42,6 +50,7 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
 
         # process
         tx = self.guess_meta(tx)
+        tx = self.apply_default_categories(tx)
         tx["Month"] = tx.Date.apply(lambda date: date.strftime("%Y-%m"))
 
         # write
@@ -51,6 +60,22 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
             target = d / f"{m}.{self.account.filename}"
             self.append_transactions(target, tx[tx["Month"] == m])
             summary.add_target(target)
+
+    @staticmethod
+    def apply_default_categories(tx: DataFrame) -> DataFrame:
+        """Replace the category "unknown" with the default category of the transaction type.
+
+        The category "unknown/unknown" marks transactions, such as expenses, to be categorized by
+        the user later, so that they can be merged without waiting. Transfers and credits are not
+        analyzed, so they get a default category of their own instead. The type is only known
+        after guessing it. Categories set by auto-complete rules are kept.
+        """
+        is_unknown = (tx["MainCategory"] == "unknown") & (tx["SubCategory"] == "unknown")
+        for tx_type, (main_category, sub_category) in DEFAULT_CATEGORIES.items():
+            rows = is_unknown & (tx["Type"] == tx_type)
+            tx.loc[rows, "MainCategory"] = main_category
+            tx.loc[rows, "SubCategory"] = sub_category
+        return tx
 
     def append_transactions(self, csv: Path, new_transactions: DataFrame):
         df = new_transactions.copy()
