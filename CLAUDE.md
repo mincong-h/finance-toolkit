@@ -2,6 +2,22 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Privacy: This Repository Is Public
+
+Never put personal data into anything that gets published: code, tests, docs, commit messages,
+branch names, PR titles and descriptions, or review comments.
+
+- Do not copy real data from the user's finance folder (`$FINANCE_ROOT`), bank exports, or
+  command output: no real names, transaction labels, amounts, dates, balances, account numbers,
+  account names, or file names.
+- Do not reveal which banks, account types, or financial products the user actually has, e.g. by
+  reusing their real account type in an example or a test.
+- When a real case motivates a change, write a realistic but fictitious example instead: a
+  placeholder name (e.g. `JEAN DUPONT`), a made-up amount and date, and a generic label (e.g.
+  `VIR SEPA RECU /DE JEAN DUPONT /MOTIF EPARGNE`).
+- Before committing, pushing, or publishing a PR, check the diff, the commit messages, and the PR
+  description for personal data. Once pushed, the data stays in the history of the PR.
+
 ## Build and Development Commands
 
 ```bash
