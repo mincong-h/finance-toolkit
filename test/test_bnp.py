@@ -83,16 +83,17 @@ Date,Label,Amount,Currency,Type,MainCategory,SubCategory
 @pytest.mark.parametrize(
     "account_type, tx_type",
     [
-        ("LVA", "transfer"),  # Livret A
-        ("CDI", "credit"),  # Crédit Immobilier
+        ("LDD", "transfer"),  # savings account
+        ("CDI", "credit"),  # loan
     ],
 )
 def test_bnp_pipeline_integrate_default_category_of_type(cfg, account_type, tx_type):
     # Given a file to be integrated, for an account whose transactions are not analyzed
+    label = "VIR SEPA RECU /DE JEAN DUPONT /MOTIF EPARGNE"
     new_file = cfg.root_dir / "E0001234.csv"
     new_file.write_text(
-        "this;is;balance;17/04/2026;line;2 000,00\n"
-        "16/04/2026;M;S;VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A;2 000,00\n"
+        "this;is;balance;16/03/2024;line;1 234,56\n"
+        f"15/03/2024;M;S;{label};150,00\n"
     )
 
     # When integrating new lines
@@ -101,39 +102,39 @@ def test_bnp_pipeline_integrate_default_category_of_type(cfg, account_type, tx_t
     BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
 
     # Then the category is the default one of the type, not "unknown"
-    label = "VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A"
-    assert (cfg.root_dir / "2026-04" / "2026-04.xxx.csv").read_text() == (
+    assert (cfg.root_dir / "2024-03" / "2024-03.xxx.csv").read_text() == (
         "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
-        f"2026-04-16,{label},2000.0,EUR,{tx_type},{tx_type},{tx_type}\n"
+        f"2024-03-15,{label},150.0,EUR,{tx_type},{tx_type},{tx_type}\n"
     )
 
 
 def test_bnp_pipeline_integrate_transfer_categorized_by_autocomplete(cfg):
-    # Given a file to be integrated, for a Livret A account
+    # Given a file to be integrated, for a savings account
+    label = "VIR SEPA RECU /DE JEAN DUPONT /MOTIF EPARGNE"
     new_file = cfg.root_dir / "E0001234.csv"
     new_file.write_text(
-        "this;is;balance;17/04/2026;line;2 000,00\n"
-        "16/04/2026;M;S;VIR CPTE A CPTE RECU /MOTIF EPARGNE;2 000,00\n"
+        "this;is;balance;16/03/2024;line;1 234,56\n"
+        f"15/03/2024;M;S;{label};150,00\n"
     )
     # And an auto-complete rule categorizing the transfer
     cfg.autocomplete.append(
         TxCompletion(
             tx_type="transfer",
             main_category="saving",
-            sub_category="livret",
+            sub_category="monthly",
             regex=re.compile(r".*EPARGNE.*"),
         )
     )
 
     # When integrating new lines
-    account = BnpAccount("LVA", "xxx", "****1234")
+    account = BnpAccount("LDD", "xxx", "****1234")
     cfg.accounts.append(account)
     BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
 
     # Then the categories of the auto-complete rule are kept
-    assert (cfg.root_dir / "2026-04" / "2026-04.xxx.csv").read_text() == (
+    assert (cfg.root_dir / "2024-03" / "2024-03.xxx.csv").read_text() == (
         "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
-        "2026-04-16,VIR CPTE A CPTE RECU /MOTIF EPARGNE,2000.0,EUR,transfer,saving,livret\n"
+        f"2024-03-15,{label},150.0,EUR,transfer,saving,monthly\n"
     )
 
 
