@@ -9,9 +9,10 @@ from pandas import DataFrame
 from .account import Account
 from .models import AccountPath, Configuration, Summary, TxType
 
-# Default category (main category, sub-category) of the transactions not matched by any
-# auto-complete rule, for the types which are not analyzed: transfers move money between accounts
-# of the portfolio and credits reimburse a loan. Other types default to "unknown/unknown".
+# Default category (main category, sub-category) of the transactions without category, i.e. not
+# matched by any auto-complete rule or matched by a rule without category (`cat: /`), for the types
+# which are not analyzed: transfers move money between accounts of the portfolio and credits
+# reimburse a loan. Other types default to "unknown/unknown".
 DEFAULT_CATEGORIES = {
     TxType.TRANSFER.value: ("transfer", "transfer"),
     TxType.CREDIT.value: ("credit", "credit"),
@@ -63,16 +64,19 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
 
     @staticmethod
     def apply_default_categories(tx: DataFrame) -> DataFrame:
-        """Replace the category "unknown" with the default category of the transaction type.
+        """Replace a missing category with the default category of the transaction type.
 
         The category "unknown/unknown" marks transactions, such as expenses, to be categorized by
         the user later, so that they can be merged without waiting. Transfers and credits are not
-        analyzed, so they get a default category of their own instead. The type is only known
-        after guessing it. Categories set by auto-complete rules are kept.
+        analyzed, so they get a default category of their own instead, when their category is
+        "unknown" or empty, e.g. set by an auto-complete rule with `cat: /`. The type is only known
+        after guessing it. Other categories set by auto-complete rules are kept.
         """
-        is_unknown = (tx["MainCategory"] == "unknown") & (tx["SubCategory"] == "unknown")
+        main = tx["MainCategory"].fillna("")
+        sub = tx["SubCategory"].fillna("")
+        is_missing = ((main == "unknown") & (sub == "unknown")) | ((main == "") & (sub == ""))
         for tx_type, (main_category, sub_category) in DEFAULT_CATEGORIES.items():
-            rows = is_unknown & (tx["Type"] == tx_type)
+            rows = is_missing & (tx["Type"] == tx_type)
             tx.loc[rows, "MainCategory"] = main_category
             tx.loc[rows, "SubCategory"] = sub_category
         return tx

@@ -138,6 +138,32 @@ def test_bnp_pipeline_integrate_transfer_categorized_by_autocomplete(cfg):
     )
 
 
+@pytest.mark.parametrize("tx_type", ["transfer", "credit"])
+def test_bnp_pipeline_integrate_autocomplete_without_category(cfg, tx_type):
+    # Given a file to be integrated, for a checking account
+    label = "VIR SEPA RECU /DE JEAN DUPONT /MOTIF EPARGNE"
+    new_file = cfg.root_dir / "E0001234.csv"
+    new_file.write_text(
+        "this;is;balance;16/03/2024;line;1 234,56\n"
+        f"15/03/2024;M;S;{label};150,00\n"
+    )
+    # And an auto-complete rule setting the type, but no category
+    cfg.autocomplete.append(
+        TxCompletion.load({"expr": ".*MOTIF EPARGNE.*", "type": tx_type, "cat": "/"})
+    )
+
+    # When integrating new lines
+    account = BnpAccount("CHQ", "xxx", "****1234")
+    cfg.accounts.append(account)
+    BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
+
+    # Then the category is the default one of the type, not empty
+    assert (cfg.root_dir / "2024-03" / "2024-03.xxx.csv").read_text() == (
+        "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
+        f"2024-03-15,{label},150.0,EUR,{tx_type},{tx_type},{tx_type}\n"
+    )
+
+
 def test_bnp_balance_pipeline_insert_balance(cfg):
     # Given an existing CSV file with 2 rows
     csv = cfg.root_dir / "balance.xxx.csv"
