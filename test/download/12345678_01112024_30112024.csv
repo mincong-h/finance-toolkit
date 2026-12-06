@@ -1,6 +1,20 @@
 Date de comptabilisation;Libelle simplifie;Libelle operation;Reference;Informations complementaires;Type operation;Categorie;Sous categorie;Debit;Credit;Date operation;Date de valeur;Pointage operation
+28/11/2024;JEAN DUPONT;VIR INST JEAN DUPONT;REF555001;Remboursement dîner-;Virement recu;A categoriser - rentree d'argent;A categoriser - rentree d'argent;;+25,00;28/11/2024;28/11/2024;0
+25/11/2024;LIVRET A;VIR LIVRET A;REF555002;Epargne-;Virement;Transaction exclue;Transaction exclue;-200,00;;25/11/2024;25/11/2024;0
+22/11/2024;MARIE MARTIN;VIR SEPA MARIE MARTIN;REF555003;Cadeau-;Virement;A categoriser - sortie d'argent;A categoriser - sortie d'argent;-30,00;;22/11/2024;22/11/2024;0
+20/11/2024;CAFE DU MARCHE;CB CAFÉ DU MARCHÉ FACT 191124;;;Carte bancaire;Alimentation;Restaurant;-3,50;;19/11/2024;20/11/2024;0
+20/11/2024;CAFE DU MARCHE;CB CAFÉ DU MARCHÉ FACT 191124;;;Carte bancaire;Alimentation;Restaurant;-3,50;;19/11/2024;20/11/2024;0
+18/11/2024;DGFIP;PRLV SEPA DGFIP IMPOT;REF555004;N° FISCAL 0000000000000-;Prelevement;Impots et taxes;Impot sur le revenu;-150,00;;18/11/2024;18/11/2024;0
 15/11/2024;SUPERMARCHE;CB SUPERMARCHE CENTRAL FACT 141124;;;Carte bancaire;Alimentation;Hyper/supermarche;-45,50;;14/11/2024;15/11/2024;0
 14/11/2024;RESTAURANT ABC;CB RESTAURANT ABC FACT 131124;;;Carte bancaire;Alimentation;Restaurant;-28,90;;13/11/2024;14/11/2024;0
 12/11/2024;PHARMACIE;CB PHARMACIE DURAND FACT 111124;;;Carte bancaire;Sante;Pharmacie;-12,30;;11/11/2024;12/11/2024;0
-10/11/2024;EMPLOYEUR SA;VIR INST Employeur SA;REF123456;Salaire Novembre-;Virement recu;Revenus;Salaires;;+3500,00;09/11/2024;09/11/2024;0
+10/11/2024;EMPLOYEUR SA;VIR INST Employeur SA;REF123456;Salaire Novembre-;Virement recu;Revenus et rentrees d'argent;Salaires;;+3500,00;09/11/2024;09/11/2024;0
+08/11/2024;PRET IMMOBILIER;ECHEANCE PRET 00000001;;;Pret;Logement - maison;Remboursement de pret;-650,00;;08/11/2024;08/11/2024;0
+06/11/2024;RETRAIT DAB;RETRAIT DAB 05/11 PARIS;;;Retrait d'especes;A categoriser - sortie d'argent;A categoriser - sortie d'argent;-40,00;;05/11/2024;06/11/2024;0
 05/11/2024;ASSURANCE;PRLV ASSURANCE HABITATION;REF789012;REF789012-;Prelevement;Logement;Assurance;-89,00;;05/11/2024;05/11/2024;0
+05/11/2024;OPERATEUR MOBILE;PRLV SEPA OPERATEUR MOBILE;REF000111;Ligne 1 Facture 11/2024-;Prelevement;Shopping et services;Telephone;-9,99;;05/11/2024;05/11/2024;0
+05/11/2024;OPERATEUR MOBILE;PRLV SEPA OPERATEUR MOBILE;REF000112;Ligne 2 Facture 11/2024-;Prelevement;Shopping et services;Telephone;-9,99;;05/11/2024;05/11/2024;0
+04/11/2024;FRAIS;COTISATION OFFRE GROUPEE;;;Frais bancaires;Banque et assurances;Frais bancaires;-2,00;;04/11/2024;04/11/2024;0
+02/11/2024;CHEQUE;CHEQUE 0000001;;;Cheque;A categoriser - sortie d'argent;A categoriser - sortie d'argent;-60,00;;31/10/2024;02/11/2024;0
+01/11/2024;BOULANGERIE;CB BOULANGERIE FACT 311024;;;Carte bancaire;Alimentation;Boulangerie;-4,20;;31/10/2024;01/11/2024;0
+01/11/2024;DIVERS;REGULARISATION DIVERSE;;;Divers;A categoriser - rentree d'argent;A categoriser - rentree d'argent;;+5,00;01/11/2024;01/11/2024;0

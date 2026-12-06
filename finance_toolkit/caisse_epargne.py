@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Tuple
 
 import pandas as pd
-from pandas import DataFrame
+from pandas import DataFrame, Series
 
 from .account import Account
 from .models import Configuration, Summary, TxType
@@ -87,11 +87,44 @@ class CaisseEpargnePipeline(Pipeline, metaclass=ABCMeta):
 
 
 class CaisseEpargneTransactionPipeline(CaisseEpargnePipeline, TransactionPipeline):
-    def guess_meta(self, df: DataFrame) -> DataFrame:
-        if self.account.type == "CHQ":
-            df["Type"] = TxType.EXPENSE.value
+    # Type of the transactions in the categories of the bank (column "Categorie") which tell it
+    # without doubt. The other categories are about what the money is spent on, not the type.
+    CATEGORY_TYPES = {
+        # The transfers between the accounts of the customer are excluded from the budget.
+        "Transaction exclue": TxType.TRANSFER.value,
+        "Revenus et rentrees d'argent": TxType.INCOME.value,
+        "Impots et taxes": TxType.TAX.value,
+    }
 
+    # Type of the transactions by type of operation (column "Type operation"), when the category
+    # does not tell it. Outgoing transfers ("Virement") are not mapped, as they can be expenses,
+    # e.g. a rent, as well as transfers to another account of the user.
+    OPERATION_TYPES = {
+        "Carte bancaire": TxType.EXPENSE.value,
+        "Cheque": TxType.EXPENSE.value,
+        "Frais bancaires": TxType.EXPENSE.value,
+        "Prelevement": TxType.EXPENSE.value,
+        "Pret": TxType.CREDIT.value,
+        "Retrait d'especes": TxType.EXPENSE.value,
+        # A salary is categorized as income by the bank, see CATEGORY_TYPES.
+        "Virement recu": TxType.TRANSFER.value,
+    }
+
+    def guess_type(self, row: Series) -> str:
+        """Guess the type of a transaction from its category and its type of operation, given by
+        the bank. Otherwise, the type depends on the account: expense for a checking account
+        (CHQ), unknown (empty) for the others."""
+        if row["Categorie"] in self.CATEGORY_TYPES:
+            return self.CATEGORY_TYPES[row["Categorie"]]
+        if row["Type operation"] in self.OPERATION_TYPES:
+            return self.OPERATION_TYPES[row["Type operation"]]
+        return TxType.EXPENSE.value if self.account.type == "CHQ" else ""
+
+    def guess_meta(self, df: DataFrame) -> DataFrame:
         for i, row in df.iterrows():
+            df.loc[i, "Type"] = self.guess_type(row)
+
+            # Auto-complete rules take precedence
             for c in self.cfg.autocomplete:
                 if c.match(row.Label):
                     df.loc[i, "Type"] = c.tx_type

@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from pandas.testing import assert_frame_equal
 
 from finance_toolkit.caisse_epargne import (
@@ -32,6 +33,8 @@ def test_caisse_epargne_account_pattern_suffix():
 
 
 def test_caisse_epargne_transaction_pipeline_read_new_transactions(cfg):
+    # The file is encoded in ISO-8859-1 with CRLF line endings, uses French dates (DD/MM/YYYY)
+    # and decimal commas, and puts each amount in the column "Debit" or "Credit".
     csv = cfg.download_dir / "12345678_01112024_30112024.csv"
 
     account = CaisseEpargneAccount("CHQ", "test-CEP-CHQ", "12345678")
@@ -39,70 +42,91 @@ def test_caisse_epargne_transaction_pipeline_read_new_transactions(cfg):
     actual = CaisseEpargneTransactionPipeline(account, cfg).read_new_transactions(csv)
 
     expected = pd.DataFrame(
-        columns=[
-            "Date",
-            "Label",
-            "Amount",
-            "Currency",
-        ],
+        columns=["Date", "Label", "Amount", "Currency"],
         data=[
-            (
-                pd.Timestamp("2024-11-14"),
-                "CB SUPERMARCHE CENTRAL FACT 141124",
-                -45.50,
-                "EUR",
-            ),
-            (
-                pd.Timestamp("2024-11-13"),
-                "CB RESTAURANT ABC FACT 131124",
-                -28.90,
-                "EUR",
-            ),
-            (
-                pd.Timestamp("2024-11-11"),
-                "CB PHARMACIE DURAND FACT 111124",
-                -12.30,
-                "EUR",
-            ),
-            (pd.Timestamp("2024-11-09"), "VIR INST Employeur SA", 3500.00, "EUR"),
-            (pd.Timestamp("2024-11-05"), "PRLV ASSURANCE HABITATION", -89.00, "EUR"),
+            (pd.Timestamp(d), label, amount, "EUR")
+            for d, label, amount in [
+                ("2024-11-28", "VIR INST JEAN DUPONT", 25.00),
+                ("2024-11-25", "VIR LIVRET A", -200.00),
+                ("2024-11-22", "VIR SEPA MARIE MARTIN", -30.00),
+                ("2024-11-19", "CB CAFÉ DU MARCHÉ FACT 191124", -3.50),
+                ("2024-11-19", "CB CAFÉ DU MARCHÉ FACT 191124", -3.50),
+                ("2024-11-18", "PRLV SEPA DGFIP IMPOT", -150.00),
+                ("2024-11-14", "CB SUPERMARCHE CENTRAL FACT 141124", -45.50),
+                ("2024-11-13", "CB RESTAURANT ABC FACT 131124", -28.90),
+                ("2024-11-11", "CB PHARMACIE DURAND FACT 111124", -12.30),
+                ("2024-11-09", "VIR INST Employeur SA", 3500.00),
+                ("2024-11-08", "ECHEANCE PRET 00000001", -650.00),
+                ("2024-11-05", "RETRAIT DAB 05/11 PARIS", -40.00),
+                ("2024-11-05", "PRLV ASSURANCE HABITATION", -89.00),
+                ("2024-11-05", "PRLV SEPA OPERATEUR MOBILE", -9.99),
+                ("2024-11-05", "PRLV SEPA OPERATEUR MOBILE", -9.99),
+                ("2024-11-04", "COTISATION OFFRE GROUPEE", -2.00),
+                # Operation date before the accounting date (02/11/2024)
+                ("2024-10-31", "CHEQUE 0000001", -60.00),
+                ("2024-10-31", "CB BOULANGERIE FACT 311024", -4.20),
+                ("2024-11-01", "REGULARISATION DIVERSE", 5.00),
+            ]
         ],
     )
     assert_frame_equal(actual[["Date", "Label", "Amount", "Currency"]], expected)
 
 
-def test_caisse_epargne_transaction_pipeline_guess_meta_account_type_chq(cfg):
-    cols = ["Label", "Type", "MainCategory", "SubCategory"]
+@pytest.mark.parametrize(
+    "account_type, default_type",
+    [
+        ("CHQ", TxType.EXPENSE.value),
+        ("LVA", ""),  # e.g. a savings account: unknown
+    ],
+)
+def test_caisse_epargne_transaction_pipeline_guess_meta_types(
+    cfg, account_type, default_type
+):
+    csv = cfg.download_dir / "12345678_01112024_30112024.csv"
+    account = CaisseEpargneAccount(account_type, "test-CEP-XXX", "12345678")
+    pipeline = CaisseEpargneTransactionPipeline(account, cfg)
+    tx = pipeline.read_new_transactions(csv)
+    tx["Type"] = ""
 
-    account = CaisseEpargneAccount("CHQ", "test-CEP-CHQ", "12345678")
-    cfg.accounts.append(account)
-    pipeline = CaisseEpargneTransactionPipeline(account=account, cfg=cfg)
-    raw = pd.DataFrame(columns=cols, data=[("Some Label", "", "", "")])
-    expected = pd.DataFrame(
-        columns=cols, data=[("Some Label", TxType.EXPENSE.value, "", "")]
-    )
-    actual = pipeline.guess_meta(raw)
-    assert_frame_equal(actual, expected)
+    actual = pipeline.guess_meta(tx)
+
+    assert list(zip(actual["Type operation"], actual["Categorie"], actual["Type"])) == [
+        # A transfer received from someone else than the employer
+        ("Virement recu", "A categoriser - rentree d'argent", "transfer"),
+        # A transfer to another account of the user
+        ("Virement", "Transaction exclue", "transfer"),
+        # A transfer sent to someone else: the type depends on the account
+        ("Virement", "A categoriser - sortie d'argent", default_type),
+        ("Carte bancaire", "Alimentation", "expense"),
+        ("Carte bancaire", "Alimentation", "expense"),
+        ("Prelevement", "Impots et taxes", "tax"),
+        ("Carte bancaire", "Alimentation", "expense"),
+        ("Carte bancaire", "Alimentation", "expense"),
+        ("Carte bancaire", "Sante", "expense"),
+        ("Virement recu", "Revenus et rentrees d'argent", "income"),
+        ("Pret", "Logement - maison", "credit"),
+        ("Retrait d'especes", "A categoriser - sortie d'argent", "expense"),
+        ("Prelevement", "Logement", "expense"),
+        ("Prelevement", "Shopping et services", "expense"),
+        ("Prelevement", "Shopping et services", "expense"),
+        ("Frais bancaires", "Banque et assurances", "expense"),
+        ("Cheque", "A categoriser - sortie d'argent", "expense"),
+        ("Carte bancaire", "Alimentation", "expense"),
+        # An operation of another type: the type depends on the account
+        ("Divers", "A categoriser - rentree d'argent", default_type),
+    ]
 
 
 def test_caisse_epargne_transaction_pipeline_guess_meta_autocomplete(cfg):
-    cols = ["Label", "Type", "MainCategory", "SubCategory"]
     raw = pd.DataFrame(
-        columns=cols,
+        columns=["Label", "Type operation", "Categorie"],
         data=[
-            ("CB SUPERMARCHE CENTRAL", "", "", ""),
-            ("CB RESTAURANT ABC", "", "", ""),
-            ("PRLV ASSURANCE HABITATION", "", "", ""),
+            ("CB SUPERMARCHE CENTRAL", "Carte bancaire", "Alimentation"),
+            ("CB RESTAURANT ABC", "Carte bancaire", "Alimentation"),
+            ("PRLV ASSURANCE HABITATION", "Prelevement", "Transaction exclue"),
+            ("VIR SEPA MARIE MARTIN", "Virement", "Transaction exclue"),
         ],
-    )
-    expected = pd.DataFrame(
-        columns=cols,
-        data=[
-            ("CB SUPERMARCHE CENTRAL", "expense", "food", "supermarket"),
-            ("CB RESTAURANT ABC", "expense", "food", "restaurant"),
-            ("PRLV ASSURANCE HABITATION", "expense", "housing", "insurance"),
-        ],
-    )
+    ).assign(Type="", MainCategory="", SubCategory="")
 
     account = CaisseEpargneAccount("CHQ", "test-CEP-CHQ", "12345678")
     cfg.accounts.append(account)
@@ -129,7 +153,16 @@ def test_caisse_epargne_transaction_pipeline_guess_meta_autocomplete(cfg):
         ]
     )
     actual = CaisseEpargneTransactionPipeline(account, cfg).guess_meta(raw)
-    assert_frame_equal(actual, expected)
+
+    cols = ["Label", "Type", "MainCategory", "SubCategory"]
+    assert actual[cols].values.tolist() == [
+        ["CB SUPERMARCHE CENTRAL", "expense", "food", "supermarket"],
+        ["CB RESTAURANT ABC", "expense", "food", "restaurant"],
+        # The rules take precedence over the type given by the bank
+        ["PRLV ASSURANCE HABITATION", "expense", "housing", "insurance"],
+        # No rule matches: the type given by the bank is used
+        ["VIR SEPA MARIE MARTIN", "transfer", "", ""],
+    ]
 
 
 def test_caisse_epargne_transaction_pipeline_run(cfg):
@@ -143,13 +176,45 @@ def test_caisse_epargne_transaction_pipeline_run(cfg):
     # When running the pipeline
     pipeline.run(csv, summary)
 
-    # Then the transactions are integrated
+    # Then the transactions are integrated into the files of the month of their operation date
+    tx202410 = cfg.root_dir / "2024-10" / "2024-10.test-CEP-CHQ.csv"
+    assert (
+        tx202410.read_text()
+        == """\
+Date,Label,Amount,Currency,Type,MainCategory,SubCategory
+2024-10-31,CB BOULANGERIE FACT 311024,-4.2,EUR,expense,unknown,unknown
+2024-10-31,CHEQUE 0000001,-60.0,EUR,expense,unknown,unknown
+"""
+    )
+    # And the identical transactions on the same day are all kept
     tx202411 = cfg.root_dir / "2024-11" / "2024-11.test-CEP-CHQ.csv"
-    assert tx202411.exists()
+    assert (
+        tx202411.read_text()
+        == """\
+Date,Label,Amount,Currency,Type,MainCategory,SubCategory
+2024-11-01,REGULARISATION DIVERSE,5.0,EUR,expense,unknown,unknown
+2024-11-04,COTISATION OFFRE GROUPEE,-2.0,EUR,expense,unknown,unknown
+2024-11-05,PRLV ASSURANCE HABITATION,-89.0,EUR,expense,unknown,unknown
+2024-11-05,PRLV SEPA OPERATEUR MOBILE,-9.99,EUR,expense,unknown,unknown
+2024-11-05,PRLV SEPA OPERATEUR MOBILE,-9.99,EUR,expense,unknown,unknown
+2024-11-05,RETRAIT DAB 05/11 PARIS,-40.0,EUR,expense,unknown,unknown
+2024-11-08,ECHEANCE PRET 00000001,-650.0,EUR,credit,,
+2024-11-09,VIR INST Employeur SA,3500.0,EUR,income,,
+2024-11-11,CB PHARMACIE DURAND FACT 111124,-12.3,EUR,expense,unknown,unknown
+2024-11-13,CB RESTAURANT ABC FACT 131124,-28.9,EUR,expense,unknown,unknown
+2024-11-14,CB SUPERMARCHE CENTRAL FACT 141124,-45.5,EUR,expense,unknown,unknown
+2024-11-18,PRLV SEPA DGFIP IMPOT,-150.0,EUR,tax,,
+2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,unknown,unknown
+2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,unknown,unknown
+2024-11-22,VIR SEPA MARIE MARTIN,-30.0,EUR,expense,unknown,unknown
+2024-11-25,VIR LIVRET A,-200.0,EUR,transfer,,
+2024-11-28,VIR INST JEAN DUPONT,25.0,EUR,transfer,,
+"""
+    )
 
     # And the summary is correct
-    assert csv in summary.sources
-    assert tx202411 in summary.targets
+    assert summary.sources == {csv}
+    assert summary.targets == {tx202410, tx202411}
 
 
 def test_caisse_epargne_balance_pipeline_run_does_nothing(cfg):
