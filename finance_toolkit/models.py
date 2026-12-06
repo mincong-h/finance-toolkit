@@ -1,8 +1,9 @@
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Set, Dict, Pattern
+from typing import List, Set, Dict, Optional, Pattern
 
 from .account import Account
 
@@ -99,6 +100,24 @@ class ExchangeRateConfig:
         return "EUR"
 
 
+@dataclass
+class CategorizeConfig:
+    """Configuration of the command `categorize`, see docs/categorize.md."""
+
+    # Run the command `categorize` at the end of the command `move`.
+    after_move: bool = False
+    # Executable of Claude Code, the coding agent improving the auto-complete rules.
+    command: str = "claude"
+
+    @staticmethod
+    def load(raw: Optional[Dict]) -> "CategorizeConfig":
+        raw = raw or {}
+        return CategorizeConfig(
+            after_move=bool(raw.get("after-move", False)),
+            command=os.path.expanduser(str(raw.get("command", "claude"))),
+        )
+
+
 class Configuration:
     """
     Type-safe representation of the user configuration.
@@ -113,6 +132,8 @@ class Configuration:
         download_dir: Path,
         root_dir: Path,
         exchange_rate_cfg: ExchangeRateConfig,
+        categorize_cfg: Optional[CategorizeConfig] = None,
+        cfg_path: Optional[Path] = None,
     ):
         self.accounts: List[Account] = accounts
         self.category_set: Set[str] = set(categories)
@@ -121,6 +142,9 @@ class Configuration:
         self.download_dir: Path = download_dir
         self.root_dir: Path = root_dir
         self.exchange_rate_cfg: ExchangeRateConfig = exchange_rate_cfg
+        self.categorize_cfg: CategorizeConfig = categorize_cfg or CategorizeConfig()
+        # Path of the configuration file, default: finance-tools.yml in the root directory
+        self.cfg_path: Path = cfg_path or root_dir / "finance-tools.yml"
 
     def as_dict(self) -> Dict[str, Account]:
         return {a.id: a for a in self.accounts}

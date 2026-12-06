@@ -32,6 +32,7 @@ finance situation by collecting data from different companies.
 
 Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
+  finance-toolkit [options] categorize [--month YYYY-MM] [--dry-run]
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
@@ -40,6 +41,8 @@ Usage:
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
+  categorize          Categorize the uncategorized transactions: improve the auto-complete rules
+                      with Claude Code, then apply them. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.
@@ -48,8 +51,9 @@ Arguments:
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
-  -m --month YYYY-MM       With 'move', only move the transactions of the given month, e.g.
-                           2026-11. Balances and exchange rates are moved for all dates.
+  -m --month YYYY-MM       Only handle the transactions of the given month, e.g. 2026-11. With
+                           'move', balances and exchange rates are moved for all dates.
+  -n --dry-run             With 'categorize', print the changes of the rules without applying them.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 ```
@@ -164,6 +168,15 @@ are skipped, while the balances and exchange rates are moved for all dates:
 
 ```sh
 finance-toolkit move --month 2026-11
+```
+
+The transactions that no auto-complete rule matches are imported with the category
+`unknown/unknown`. To categorize them, the command `categorize` asks a coding agent, Claude Code,
+to improve the auto-complete rules, checks its changes, and applies them. It can also run at the
+end of the command `move`. See [Categorize](docs/categorize.md).
+
+```sh
+finance-toolkit categorize
 ```
 
 ## Currency

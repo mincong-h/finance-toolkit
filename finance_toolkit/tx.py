@@ -15,10 +15,18 @@ from .account import (
     OctoberAccount,
 )
 from .bnp import BnpAccount
+from .categorize import categorize
 from .boursorama import BoursoramaAccount
 from .caisse_epargne import CaisseEpargneAccount
 from .fortuneo import FortuneoAccount
-from .models import Configuration, Summary, TxCompletion, TxType, ExchangeRateConfig
+from .models import (
+    CategorizeConfig,
+    Configuration,
+    ExchangeRateConfig,
+    Summary,
+    TxCompletion,
+    TxType,
+)
 from .pipeline import AccountParser
 from .pipeline_factory import PipelineFactory
 from .revolut import RevolutAccount
@@ -195,6 +203,8 @@ class Configurator:
             download_dir=download_dir,
             root_dir=root_dir,
             exchange_rate_cfg=exchange_rate_cfg,
+            categorize_cfg=CategorizeConfig.load(data.get("categorize")),
+            cfg_path=path,
         )
 
     @classmethod
@@ -288,6 +298,9 @@ def move(cfg: Configuration, month: Optional[str] = None):
     :param month: the month of the transactions to move, in format YYYY-MM, e.g. "2026-11". The
         transactions of other months are skipped. Balances and exchange rates are not filtered.
         Default: all months are moved.
+
+    If enabled in the configuration ("categorize.after-move"), the uncategorized transactions of
+    the months moved are then categorized, see `categorize()`.
     """
     paths = [child for child in cfg.download_dir.iterdir() if child.is_file()]
     summary = Summary(cfg)
@@ -301,6 +314,16 @@ def move(cfg: Configuration, month: Optional[str] = None):
         if re.match(r"Webstat_Export_(.+)\.csv", path.name):
             factory.new_exchange_rate_pipeline().run(path, summary)
     print(summary)
+
+    if cfg.categorize_cfg.after_move:
+        # The monthly transaction files are in folders named by month, e.g. "2026-11"
+        months = {
+            t.parent.name
+            for t in summary.targets
+            if re.fullmatch(r"\d{4}-\d{2}", t.parent.name)
+        }
+        if months:
+            categorize(cfg, months)
 
 
 def convert(cfg: Configuration):
