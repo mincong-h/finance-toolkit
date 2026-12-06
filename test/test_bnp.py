@@ -87,8 +87,8 @@ Date,Label,Amount,Currency,Type,MainCategory,SubCategory
         ("CDI", "credit"),  # Crédit Immobilier
     ],
 )
-def test_bnp_pipeline_integrate_uncategorized_tx(cfg, account_type, tx_type):
-    # Given a file to be integrated, for an account whose transactions are not categorized
+def test_bnp_pipeline_integrate_default_category_of_type(cfg, account_type, tx_type):
+    # Given a file to be integrated, for an account whose transactions are not analyzed
     new_file = cfg.root_dir / "E0001234.csv"
     new_file.write_text(
         "this;is;balance;17/04/2026;line;2 000,00\n"
@@ -100,10 +100,11 @@ def test_bnp_pipeline_integrate_uncategorized_tx(cfg, account_type, tx_type):
     cfg.accounts.append(account)
     BnpTransactionPipeline(account, cfg).run(new_file, Summary(cfg))
 
-    # Then the categories are empty, not "unknown"
+    # Then the category is the default one of the type, not "unknown"
+    label = "VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A"
     assert (cfg.root_dir / "2026-04" / "2026-04.xxx.csv").read_text() == (
         "Date,Label,Amount,Currency,Type,MainCategory,SubCategory\n"
-        f"2026-04-16,VIR CPTE A CPTE RECU /MOTIF VIREMENT VERS LIVRET A,2000.0,EUR,{tx_type},,\n"
+        f"2026-04-16,{label},2000.0,EUR,{tx_type},{tx_type},{tx_type}\n"
     )
 
 
