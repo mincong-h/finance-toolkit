@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 import re
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 import pandas as pd
 import yaml
@@ -280,14 +280,22 @@ def merge_balances(paths: List[Path], cfg: Configuration) -> DataFrame:
 # --------------------
 
 
-def move(cfg: Configuration):
+def move(cfg: Configuration, month: Optional[str] = None):
+    """
+    Move the files downloaded from the companies into the finance folder.
+
+    :param cfg: the user configuration
+    :param month: the month of the transactions to move, in format YYYY-MM, e.g. "2026-11". The
+        transactions of other months are skipped. Balances and exchange rates are not filtered.
+        Default: all months are moved.
+    """
     paths = [child for child in cfg.download_dir.iterdir() if child.is_file()]
     summary = Summary(cfg)
     factory = PipelineFactory(cfg)
     for path in paths:
         for account in cfg.accounts:
             if account.match(path):
-                factory.new_transaction_pipeline(account).run(path, summary)
+                factory.new_transaction_pipeline(account).run(path, summary, month)
                 factory.new_balance_pipeline(account).run(path, summary)
 
         if re.match(r"Webstat_Export_(.+)\.csv", path.name):

@@ -14,7 +14,7 @@ CURRENT_USAGE = """Usage:
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
-  finance-toolkit [options] move
+  finance-toolkit [options] move [--month YYYY-MM]
   finance-toolkit --version"""
 
 CURRENT_HELP = f"""\
@@ -33,6 +33,8 @@ Arguments:
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
+  -m --month YYYY-MM       With 'move', only move the transactions of the given month, e.g.
+                           2026-11. Balances and exchange rates are moved for all dates.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 """
@@ -229,7 +231,11 @@ Merge done
     assert captured.err == ""
 
 
-def test_move(tmpdir, capsys):
+def given_downloaded_files(tmpdir):
+    """Create a finance folder and a download folder containing files of BNP and Fortuneo.
+
+    :return: the finance folder (root) and the download folder
+    """
     d = Path(tmpdir.strpath)
     root_dir = d / "finance"
     download_dir = d / "download"
@@ -290,6 +296,15 @@ Date opération;Date valeur;libellé;Débit;Crédit;
 30/04/2019;30/04/2019;VIR MALAKOFF MEDERIC PREVOYANCE;; 45;
 """
     )
+    return root_dir, download_dir
+
+
+def test_move(tmpdir, capsys):
+    root_dir, download_dir = given_downloaded_files(tmpdir)
+    csv = download_dir / "E1851234.csv"
+    download_fortuneo = (
+        download_dir / "HistoriqueOperations_12345_du_14_01_2019_au_14_12_2019.csv"
+    )
 
     # When performing `move` command to copy the file into finance root
     sys.argv[1:] = ["--finance-root", str(root_dir), "move"]
@@ -323,3 +338,88 @@ Finished.
 """
     )
     assert captured.err == ""
+
+
+@pytest.mark.parametrize("option", ["-m", "--month"])
+def test_move_with_month(tmpdir, capsys, option):
+    root_dir, download_dir = given_downloaded_files(tmpdir)
+
+    # When performing `move` command for the transactions of December 2019 only
+    sys.argv[1:] = ["--finance-root", str(root_dir), "move", option, "2019-12"]
+    main()
+
+    # Then only the transactions of this month are copied
+    tx = (root_dir / "2019-12" / "2019-12.astark-FTN-CHQ.csv").read_text().splitlines()
+    assert [line.split(",")[0] for line in tx] == [
+        "Date",
+        "2019-12-12",
+        "2019-12-13",
+        "2019-12-13",
+        "2019-12-13",
+    ]
+    assert not (root_dir / "2019-04").exists()
+    assert not (root_dir / "2019-06").exists()
+    # And the balances are copied regardless of the month
+    assert (root_dir / "balance.credit-BNP-P15.EUR.csv").exists()
+    # And a summary is printed to standard output (stdout)
+    captured = capsys.readouterr()
+    assert (
+        captured.out
+        == f"""\
+$$$ Summary $$$
+---------------
+2 files done (action: copy).
+---------------
+Sources:
+- {tmpdir.strpath}/download/E1851234.csv
+- {tmpdir.strpath}/download/HistoriqueOperations_12345_du_14_01_2019_au_14_12_2019.csv
+Targets:
+- {tmpdir.strpath}/finance/2019-12/2019-12.astark-FTN-CHQ.csv
+- {tmpdir.strpath}/finance/balance.credit-BNP-P15.EUR.csv
+Finished.
+"""
+    )
+    assert captured.err == ""
+
+
+def test_move_with_month_without_transactions(tmpdir):
+    root_dir, download_dir = given_downloaded_files(tmpdir)
+
+    # When performing `move` command for a month without any transaction
+    sys.argv[1:] = ["--finance-root", str(root_dir), "move", "--month", "2020-01"]
+    main()
+
+    # Then no transaction is copied, and no folder is created for the month
+    assert sorted(p.name for p in root_dir.iterdir()) == [
+        "balance.credit-BNP-P15.EUR.csv",
+        "finance-tools.yml",
+    ]
+
+
+@pytest.mark.parametrize(
+    "month", ["2019-13", "2019-00", "2019-1", "201912", "12-2019", "2019-12-01", ""]
+)
+def test_move_with_invalid_month(tmpdir, month):
+    root_dir, download_dir = given_downloaded_files(tmpdir)
+
+    # When performing `move` command with a month not in format YYYY-MM
+    sys.argv[1:] = ["--finance-root", str(root_dir), "move", "--month", month]
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    # Then the command fails with an error message
+    assert (
+        str(exc.value)
+        == f"Invalid month {month!r}: expected format YYYY-MM, e.g. 2026-11."
+    )
+    # And nothing is copied
+    assert [p.name for p in root_dir.iterdir()] == ["finance-tools.yml"]
+
+
+@pytest.mark.parametrize("command", ["cat", "convert", "convert-and-merge", "merge"])
+def test_month_is_only_for_move(sample, command):
+    # The option --month is not supported by the other commands: the usage is printed
+    sys.argv[1:] = ["--finance-root", str(sample), command, "--month", "2019-12"]
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert str(exc.value) == CURRENT_USAGE

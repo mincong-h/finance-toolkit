@@ -32,7 +32,15 @@ class Pipeline(metaclass=ABCMeta):
 
 
 class TransactionPipeline(Pipeline, metaclass=ABCMeta):
-    def run(self, source: Path, summary: Summary) -> None:
+    def run(self, source: Path, summary: Summary, month: Optional[str] = None) -> None:
+        """
+        Run pipeline
+
+        :param source: the source path where data should be read
+        :param summary: the summary containing results of different pipelines
+        :param month: the month of the transactions to write, in format YYYY-MM, e.g. "2026-11".
+            The transactions of other months are skipped. Default: all months are written.
+        """
         # read
         tx = self.read_new_transactions(source)
 
@@ -50,6 +58,8 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
         tx = self.guess_meta(tx)
         tx = self.apply_default_categories(tx)
         tx["Month"] = tx.Date.apply(lambda date: date.strftime("%Y-%m"))
+        if month is not None:
+            tx = tx[tx["Month"] == month]
 
         # write
         for m in tx["Month"].unique():
@@ -144,7 +154,7 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
 
 
 class NoopTransactionPipeline(TransactionPipeline):
-    def run(self, source: Path, summary: Summary) -> None:
+    def run(self, source: Path, summary: Summary, month: Optional[str] = None) -> None:
         pass
 
     def read_new_transactions(self, csv: Path) -> DataFrame:
