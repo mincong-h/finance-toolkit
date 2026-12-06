@@ -15,6 +15,11 @@ from .models import AccountPath, Configuration, Summary, TxType
 UNKNOWN_CATEGORY = "unknown"
 UNCATEGORIZED_TYPES = [t.value for t in TxType if t != TxType.EXPENSE]
 
+# Columns identifying a transaction in a monthly file, see `append_transactions()`.
+TX_KEY = ["Date", "Label", "Amount"]
+# Temporary column: rank of a transaction among the ones sharing the same `TX_KEY`.
+TX_RANK = "_rank"
+
 
 class Pipeline(metaclass=ABCMeta):
     def __init__(self, account: Account, cfg: Configuration):
@@ -88,7 +93,17 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
         return tx
 
     def append_transactions(self, csv: Path, new_transactions: DataFrame):
+        """Append new transactions to a CSV file, skipping the ones already in it.
+
+        Downloads of overlapping periods contain the same transactions, so a transaction already
+        in the file is not added again: the existing row is kept, with the type and categories that
+        the user may have changed. A transaction is identified by its date, label and amount. As
+        several transactions can share them, e.g. two identical payments in the same shop on the
+        same day, they are also told apart by their rank among the transactions sharing them. So N
+        such transactions in the new data are N rows in the file, not one.
+        """
         df = new_transactions.copy()
+        df[TX_RANK] = df.groupby(TX_KEY, dropna=False).cumcount()
         if csv.exists():
             existing = pd.read_csv(csv, parse_dates=["Date"])
 
@@ -103,9 +118,10 @@ class TransactionPipeline(Pipeline, metaclass=ABCMeta):
                     Currency=lambda row: self.account.currency_symbol
                 )
 
+            existing[TX_RANK] = existing.groupby(TX_KEY, dropna=False).cumcount()
             df = df.append(existing, sort=False)
 
-        df = df.drop_duplicates(subset=["Date", "Label", "Amount"], keep="last")
+        df = df.drop_duplicates(subset=TX_KEY + [TX_RANK], keep="last")
         df = df.sort_values(by=["Date", "Label"])
         df.to_csv(
             csv,
