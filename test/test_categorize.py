@@ -1751,6 +1751,32 @@ def test_apply_rules_keeps_other_rows(tmp_path):
     )
 
 
+@pytest.mark.parametrize("line_break", ["\n", "\r\n"])
+def test_apply_rules_keeps_the_text_of_other_rows(tmp_path, line_break):
+    path = tmp_path / "2024-11.jdupont-CEP-LVR.csv"
+    lines = [
+        "Date,Label,Amount,Currency,Type,MainCategory,SubCategory",
+        # Optional quotes
+        '"2024-11-01","CB INCONNU","-1.00","EUR","expense","unknown","unknown"',
+        '"2024-11-02","CB CAFE DU MARCHE","-3.50","EUR","expense","unknown","unknown"',
+        # A quoted line break, and an empty line
+        f'2024-11-03,"VIR SEPA JEAN DUPONT{line_break}REMBOURSEMENT",25.00,EUR,,unknown,unknown',
+        "",
+        # No line break at the end of the file
+        "2024-11-04,CB CAFE DES ARTS,-2.80,EUR,expense,unknown,unknown",
+    ]
+    content = line_break.join(lines)
+    path.write_bytes(content.encode())
+    rules = [Rule(".*CAFE.*", "expense", "food/restaurant")]
+
+    assert apply_rules([path], rules) == {path: 2}
+
+    # Then only the records of the categorized transactions are written again
+    lines[2] = "2024-11-02,CB CAFE DU MARCHE,-3.50,EUR,expense,food,restaurant"
+    lines[5] = "2024-11-04,CB CAFE DES ARTS,-2.80,EUR,expense,food,restaurant"
+    assert path.read_bytes().decode() == line_break.join(lines)
+
+
 def test_rule_outcome():
     assert Rule(".*A.*", "transfer", "/").outcome == ("transfer", "", "")
     assert Rule(".*A.*", "expense", "food/restaurant").outcome == (

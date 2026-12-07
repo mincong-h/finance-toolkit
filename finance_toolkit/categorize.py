@@ -29,7 +29,7 @@ import textwrap
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 import pandas as pd
 import yaml
@@ -1039,9 +1039,35 @@ def write_rules(path: Path, changes: List[RuleChange]) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
+def read_records(content: str) -> List[Tuple[List[str], str]]:
+    """Read the records of a CSV content, with their text, line break included: a record spans
+    several lines when a quoted field contains a line break."""
+    text: List[str] = []
+
+    def lines() -> Iterator[str]:
+        for line in io.StringIO(content, newline=""):
+            text.append(line)
+            yield line
+
+    records = []
+    # The reader reads the lines of a record only, before returning it
+    for row in csv.reader(lines()):
+        records.append((row, "".join(text)))
+        text.clear()
+    return records
+
+
+def format_record(row: List[str], line_break: str) -> str:
+    """Format a CSV record, ending with the given line break, possibly empty."""
+    out = io.StringIO()
+    csv.writer(out, lineterminator=line_break).writerow(row)
+    return out.getvalue()
+
+
 def apply_rules(paths: List[Path], rules: List[Rule]) -> Dict[Path, int]:
     """Categorize the uncategorized transactions of the monthly files with the rules. The other
-    transactions, and the formatting of the files, are kept as they are.
+    transactions, and the formatting of the files, are kept as they are: only the records of the
+    categorized transactions are written again.
 
     :return: the number of categorized transactions, by file
     """
@@ -1049,10 +1075,10 @@ def apply_rules(paths: List[Path], rules: List[Rule]) -> Dict[Path, int]:
     for path in paths:
         with path.open(newline="") as f:
             content = f.read()
-        rows = list(csv.reader(io.StringIO(content)))
-        if not rows:
+        records = read_records(content)
+        if not records:
             continue
-        header = rows[0]
+        header = records[0][0]
         try:
             label, tx_type, main, sub = (
                 header.index(c)
@@ -1062,7 +1088,8 @@ def apply_rules(paths: List[Path], rules: List[Rule]) -> Dict[Path, int]:
             continue
 
         count = 0
-        for row in rows[1:]:
+        texts = [text for _, text in records]
+        for n, (row, text) in enumerate(records[1:], start=1):
             if len(row) != len(header) or (row[main], row[sub]) != (
                 UNKNOWN_CATEGORY,
                 UNKNOWN_CATEGORY,
@@ -1071,13 +1098,14 @@ def apply_rules(paths: List[Path], rules: List[Rule]) -> Dict[Path, int]:
             i = first_match(rules, row[label])
             if i is not None:
                 row[tx_type], row[main], row[sub] = rules[i].outcome
+                line_break = re.search(r"[\r\n]*\Z", text).group()
+                texts[n] = format_record(row, line_break)
                 count += 1
 
         if count:
             counts[path] = count
-            newline = "\r\n" if "\r\n" in content else "\n"
             with path.open("w", newline="") as f:
-                csv.writer(f, lineterminator=newline).writerows(rows)
+                f.write("".join(texts))
     return counts
 
 
