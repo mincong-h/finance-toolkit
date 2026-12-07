@@ -106,13 +106,15 @@ script: it then only prints the command to run.
 
 1. The command collects the uncategorized transactions of the monthly files. Those that a rule
    matches, e.g. a rule added by hand since their import, are categorized without the agent.
-2. For each other transaction, the agent gets, in a temporary directory that it can only read:
-   - `uncategorized.csv`: the uncategorized transactions, with the details given by the bank in
-     the files of the download directory, if any (e.g. the category of the bank, or a simplified
-     label of the merchant).
-   - `history.csv`: the labels of the categorized transactions, with their type, category,
-     accounts, and the rule categorizing them, if any.
-   - `rules.csv` and `categories.txt`: the rules, with their descriptions, and the categories.
+2. For each other transaction, the agent gets only the data similar to it, see
+   [Privacy](#privacy), in a temporary directory that it can only read:
+   - `uncategorized.csv`: the transaction, and the similar uncategorized ones, with the details
+     given by the bank in the files of the download directory, if any (e.g. the category of the
+     bank, or a simplified label of the merchant).
+   - `history.csv`: the similar labels of categorized transactions, with their type, category,
+     number of transactions, and the rule categorizing them, if any.
+   - `rules.csv`: the similar rules, with their descriptions.
+   - `categories.txt`: the categories.
 
    It proposes one change, or none. It cannot run commands, edit files, or access the web.
 3. The command checks the change against all the transactions, and rejects it if it:
@@ -144,6 +146,23 @@ categorize:
 
 ## Privacy
 
-The command sends the files listed above to Claude Code, and so to its model provider: the labels,
-dates, amounts and accounts of the uncategorized transactions, the details of the downloaded
-files, the labels and categories of the categorized transactions, and the rules.
+The command shares the files listed above with Claude Code, and so with its model provider. As
+your transactions are personal data, it shares only the data similar to the transaction to
+categorize, selected beforehand:
+
+- Two labels, or a label and the expression of a rule, are similar when they share a word, in any
+  case and without accents. A word can be truncated, from 4 letters: `STREAMPL` and `Streamplus`
+  are similar to `STREAMPLUS`.
+- Words that do not identify a merchant are ignored: the types of operation (`CB`, `PRLV`, `VIR`,
+  ...), the fields of the SEPA labels (`ECH`, `MDT`, ...), legal forms, months, numbers such as
+  dates and references, and the words found in more than 5% of the labels (and 50 at least), e.g. a city.
+- For each transaction, it shares at most 10 similar uncategorized transactions, 15 similar
+  labels of categorized transactions, 3 per rule or category, the rarest words first, and 10
+  rules. The command prints the number of each, e.g. `Asking Claude Code (shared: 2 uncategorized
+  transaction(s), 6 categorized label(s), 1 rule(s))...`.
+- It shares the dates, labels and amounts of the uncategorized transactions, and the details of
+  the downloaded files; the labels, types, categories and numbers of transactions of the
+  categorized ones; and the categories. It does not share the accounts.
+
+Every change is still checked against all the transactions, shared or not. When a change is
+rejected, the agent gets the reason, with one of the labels whose category the change alters.

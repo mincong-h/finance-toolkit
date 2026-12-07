@@ -18,11 +18,13 @@ import csv
 import io
 import json
 import logging
+import math
 import re
 import shutil
 import sys
 import tempfile
 import textwrap
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -58,6 +60,33 @@ ATTEMPTS = 2
 
 # Transactions listed with a proposal, at most
 MAX_LISTED = 10
+
+# Words of the labels too generic to link transactions
+GENERIC_WORDS = set(
+    # Types of operation
+    "AVOIR CARD CARTE CHEQUE CHQ COTIS COTISATION DAB ECHEANCE EMIS FACT FACTURE FRAIS INST"
+    " PAIEMENT PAYMENT PAYMENTS PRLV RECU REMISE RETRAIT SEPA TRANSFER VIR VIREMENT"
+    # Fields of the SEPA labels, e.g. "PRLV SEPA X ECH/011124 ID EMETTEUR/FR00 MDT/12 LIB/Y"
+    " CPTE COMPTE ECH EMETTEUR LIB MDT MOTIF REF REFBEN REFDO VOTRE"
+    # Legal forms, places, months, and other common words
+    " CIE EURL SARL SAS EUR EUROPE FRA FRANCE WWW COM"
+    " JANVIER FEVRIER MARS AVRIL MAI JUIN JUILLET AOUT SEPTEMBRE OCTOBRE NOVEMBRE DECEMBRE"
+    " AVEC DES FROM LES PAR POUR SUR THE VERS".split()
+)
+
+# A word of more labels than this share, and this number, is generic too, e.g. a city
+GENERIC_SHARE = 0.05
+GENERIC_MIN_LABELS = 50
+
+# Length of a word truncated by a bank, at least, e.g. "YOUTU" for "YOUTUBE"
+MIN_TRUNCATED = 4
+
+# Data shared with the agent for a transaction, at most: similar uncategorized transactions,
+# categorized labels, per rule or category and in total, and rules
+MAX_SHARED_UNCATEGORIZED = 10
+MAX_SHARED_LABELS_PER_GROUP = 3
+MAX_SHARED_LABELS = 15
+MAX_SHARED_RULES = 10
 
 SEPARATOR = "---------------"
 
@@ -439,14 +468,16 @@ sensitive unless the expression starts with `(?i)`. The first matching rule, in 
 number (`Rule`), gives the type (`Type`) and the category (`Category`, as `main/sub`) of the \
 transaction.
 
-Files:
-- `uncategorized.csv`: the uncategorized transactions, that no rule matches, with the details \
-given by the bank in the downloaded file, if any (`Details`), such as a simplified label or the \
-category of the bank.
-- `history.csv`: the labels of the categorized transactions, with their type, their category, \
-their number of transactions, their accounts, and the number of the rule categorizing them \
-(`Rule`, empty when categorized by hand).
-- `rules.csv`: the rules, with their description, if any.
+Files, containing only the data similar to the transaction: the other transactions and rules \
+are personal data, not shared.
+- `uncategorized.csv`: the transaction to categorize, and the similar uncategorized transactions, \
+that no rule matches, with the details given by the bank in the downloaded file, if any \
+(`Details`), such as a simplified label or the category of the bank.
+- `history.csv`: the categorized labels most similar to the transaction, a few per rule or \
+category, with their type, their category, their number of transactions, and the number of the \
+rule categorizing them (`Rule`, empty when categorized by hand).
+- `rules.csv`: the rules similar to the transaction, with their number and their description, \
+if any.
 - `categories.txt`: the valid categories.
 
 Find the change from:
@@ -462,8 +493,8 @@ Constraints:
 - Use only the categories of `categories.txt`, and the types expense, income, transfer, tax and \
 credit. A type other than expense can have no category: `/`.
 - An updated expression must still match all the labels that the rule matches now, and no label \
-categorized differently in `history.csv`. The change is checked: a change altering the category \
-of a categorized transaction is rejected.
+categorized differently. The change is checked against all the transactions, shared or not: a \
+change altering the category of a categorized transaction is rejected.
 - Keep the expressions specific to a merchant, like the existing ones, e.g. `.*VIDEOCLUB.*`: never \
 match only generic words such as "CB", "CARTE", "PRLV", "SEPA", "VIR", "FACT", a city, a date or \
 a reference.
@@ -520,51 +551,174 @@ def prompt(tx_id: int, rejected: Optional[RuleChange] = None) -> str:
     return text
 
 
-def write_workspace(
-    directory: Path,
+def words(text: str) -> Set[str]:
+    """Return the words of a label or an expression, to compare them: in upper case, without
+    accents, short words, and words containing digits, such as dates and references."""
+    text = (
+        unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().upper()
+    )
+    return {
+        w
+        for w in re.findall(r"[A-Z0-9]+", text)
+        if len(w) >= 3 and not any(c.isdigit() for c in w)
+    }
+
+
+def similar_words(a: str, b: str) -> bool:
+    """Whether two words are the same, one being possibly truncated, e.g. "YOUTU" and "YOUTUBE"."""
+    return a == b or (
+        min(len(a), len(b)) >= MIN_TRUNCATED and (a.startswith(b) or b.startswith(a))
+    )
+
+
+class Similarity:
+    """Find the labels similar to a label: sharing a word, other than a generic one."""
+
+    def __init__(self, labels: Iterable[str]):
+        labels = set(labels)
+        self.total = len(labels)
+        index: Dict[str, Set[str]] = {}
+        for label in labels:
+            for word in words(label) - GENERIC_WORDS:
+                index.setdefault(word, set()).add(label)
+        limit = max(GENERIC_MIN_LABELS, GENERIC_SHARE * self.total)
+        self.generic = GENERIC_WORDS | {
+            w for w, found in index.items() if len(found) > limit
+        }
+        # The labels, by word
+        self.index = {w: found for w, found in index.items() if w not in self.generic}
+
+    def keywords(self, text: str) -> Set[str]:
+        return words(text) - self.generic
+
+    def scores(self, label: str) -> Dict[str, float]:
+        """Return the labels similar to a label, with their score: the more words they share, and
+        the rarer these words, the higher."""
+        scores: Dict[str, float] = {}
+        for keyword in self.keywords(label):
+            found: Set[str] = set()
+            for word, labels in self.index.items():
+                if similar_words(keyword, word):
+                    found |= labels
+            if not found:
+                continue
+            weight = math.log(1 + self.total / len(found))
+            for other in found:
+                scores[other] = scores.get(other, 0.0) + weight
+        return scores
+
+
+@dataclass
+class SharedData:
+    """The data shared with the agent for an uncategorized transaction."""
+
+    uncategorized: DataFrame
+    history: DataFrame
+    rules: DataFrame
+
+    def summary(self) -> str:
+        return (
+            f"{len(self.uncategorized)} uncategorized transaction(s),"
+            f" {len(self.history)} categorized label(s), {len(self.rules)} rule(s)"
+        )
+
+    def write(self, directory: Path, categories: List[str]) -> None:
+        """Write the files read by the agent."""
+        self.uncategorized.to_csv(directory / "uncategorized.csv", index=False)
+        self.history.to_csv(directory / "history.csv", index=False)
+        self.rules.to_csv(directory / "rules.csv", index=False)
+        (directory / "categories.txt").write_text("".join(f"{c}\n" for c in categories))
+
+
+def share(
+    row: pd.Series,
     uncategorized: DataFrame,
     tx: DataFrame,
     checker: RuleChecker,
-    categories: List[str],
-) -> None:
-    """Write the files read by the agent.
+    similarity: Similarity,
+) -> SharedData:
+    """Select the data shared with the agent for an uncategorized transaction: only the data
+    similar to it, as the transactions are personal data. The accounts are not shared.
 
+    :param row: the uncategorized transaction
     :param uncategorized: the uncategorized transactions, with their id and details
     :param tx: all the transactions
     """
-    uncategorized[["Id", "Account", "Date", "Label", "Amount", "Details"]].to_csv(
-        directory / "uncategorized.csv", index=False
-    )
+    scores = similarity.scores(row["Label"])
+    labels = list(scores)
 
-    categorized = tx[~is_uncategorized(tx)]
+    # The transaction, and the most similar uncategorized ones
+    others = uncategorized[
+        (uncategorized["Id"] != row["Id"]) & uncategorized["Label"].isin(labels)
+    ]
+    others = (
+        others.assign(Score=others["Label"].map(scores))
+        .sort_values("Score", ascending=False, kind="stable")
+        .head(MAX_SHARED_UNCATEGORIZED)
+    )
+    shared_tx = uncategorized[
+        (uncategorized["Id"] == row["Id"]) | uncategorized["Id"].isin(others["Id"])
+    ][["Id", "Date", "Label", "Amount", "Details"]]
+
+    # The most similar categorized labels, a few per rule, or per category if categorized by hand
+    categorized = tx[~is_uncategorized(tx) & tx["Label"].isin(labels)]
+    history = pd.DataFrame(
+        {
+            "Label": categorized["Label"],
+            "Type": categorized["Type"],
+            "Category": categorized["MainCategory"] + "/" + categorized["SubCategory"],
+        }
+    )
     history = (
-        categorized.assign(
-            Category=categorized["MainCategory"] + "/" + categorized["SubCategory"]
-        )
-        .groupby(["Label", "Type", "Category"])
-        .agg(
-            Transactions=("Account", "size"),
-            Accounts=("Account", lambda a: " ".join(sorted(set(a)))),
-        )
-        .reset_index()
+        history.groupby(["Label", "Type", "Category"])
+        .size()
+        .reset_index(name="Transactions")
+        if not history.empty
+        else history.assign(Transactions=0)
     )
     history["Rule"] = [
         "" if checker.first.get(label) is None else checker.first[label] + 1
         for label in history["Label"]
     ]
-    history.to_csv(directory / "history.csv", index=False)
+    history["Score"] = history["Label"].map(scores)
+    history["Group"] = [
+        f"rule {r}" if r != "" else f"{t} {c}"
+        for r, t, c in zip(history["Rule"], history["Type"], history["Category"])
+    ]
+    history = (
+        history.sort_values(
+            ["Score", "Transactions", "Label"],
+            ascending=[False, False, True],
+            kind="stable",
+        )
+        .groupby("Group", sort=False)
+        .head(MAX_SHARED_LABELS_PER_GROUP)
+        .head(MAX_SHARED_LABELS)
+    )
 
-    pd.DataFrame(
-        {
-            "Rule": range(1, len(checker.rules) + 1),
-            "Expr": [r.expr for r in checker.rules],
-            "Type": [r.type for r in checker.rules],
-            "Category": [r.cat for r in checker.rules],
-            "Description": [r.desc for r in checker.rules],
-        }
-    ).to_csv(directory / "rules.csv", index=False)
+    # The rules of these labels, and the rules whose expression has a similar word
+    keywords = similarity.keywords(row["Label"])
+    numbers = [int(r) for r in history["Rule"] if r != ""] + [
+        i + 1
+        for i, rule in enumerate(checker.rules)
+        if any(similar_words(k, w) for k in keywords for w in words(rule.expr))
+    ]
+    numbers = sorted(list(dict.fromkeys(numbers))[:MAX_SHARED_RULES])
+    rules = [checker.rules[n - 1] for n in numbers]
 
-    (directory / "categories.txt").write_text("".join(f"{c}\n" for c in categories))
+    return SharedData(
+        uncategorized=shared_tx.reset_index(drop=True),
+        history=history[["Label", "Type", "Category", "Transactions", "Rule"]],
+        rules=pd.DataFrame(
+            {
+                "Rule": numbers,
+                "Expr": [r.expr for r in rules],
+                "Type": [r.type for r in rules],
+                "Category": [r.cat for r in rules],
+                "Description": [r.desc for r in rules],
+            }
+        ),
+    )
 
 
 def agent_available(command: str) -> bool:
@@ -881,6 +1035,7 @@ class Review:
             history,
             uncategorized["Label"].value_counts().to_dict(),
         )
+        self.similarity = Similarity(tx["Label"])
 
         # Labels of the transactions skipped by the user, or without proposal
         self.skipped: Set[str] = set()
@@ -966,37 +1121,34 @@ class Review:
 
         :return: the accepted change, and the uncategorized labels that it categorizes
         """
+        shared = share(
+            row, self.uncategorized(), self.tx, self.checker, self.similarity
+        )
         rejected = None
-        for _ in range(ATTEMPTS):
-            print(
-                (
-                    "Asking Claude Code..."
-                    if rejected is None
-                    else "Asking Claude Code for another proposal..."
-                ),
-                flush=True,
-            )
-            with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
-                write_workspace(
-                    Path(d),
-                    self.uncategorized(),
-                    self.tx,
-                    self.checker,
-                    self.cfg.categories(),
+        with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
+            shared.write(Path(d), self.cfg.categories())
+            for _ in range(ATTEMPTS):
+                print(
+                    (
+                        f"Asking Claude Code (shared: {shared.summary()})..."
+                        if rejected is None
+                        else "Asking Claude Code for another proposal..."
+                    ),
+                    flush=True,
                 )
                 output = self.agent.run(prompt(row["Id"], rejected), SCHEMA, Path(d))
-            logging.debug(f"Agent output: {json.dumps(output)}")
+                logging.debug(f"Agent output: {json.dumps(output)}")
 
-            change = RuleChange.load(output)
-            if change.action == "none":
-                print("No proposal:")
-                print(format_field("Reason", description(change.reason)))
-                return None, []
-            labels = self.checker.check(change)
-            if not change.error:
-                return change, labels
-            print(f"Rejected proposal: {change.summary()}: {change.error}.")
-            rejected = change
+                change = RuleChange.load(output)
+                if change.action == "none":
+                    print("No proposal:")
+                    print(format_field("Reason", description(change.reason)))
+                    return None, []
+                labels = self.checker.check(change)
+                if not change.error:
+                    return change, labels
+                print(f"Rejected proposal: {change.summary()}: {change.error}.")
+                rejected = change
         print("Skipped: no valid proposal.")
         return None, []
 

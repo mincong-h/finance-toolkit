@@ -1,8 +1,10 @@
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import pandas as pd
 import pytest
 import yaml
 
@@ -15,12 +17,16 @@ from finance_toolkit.categorize import (
     Rule,
     RuleChange,
     RuleChecker,
+    Similarity,
     agent_available,
     apply_rules,
     categorize,
     description,
     download_details,
+    share,
+    similar_words,
     update_rules_text,
+    words,
     write_rules,
 )
 from finance_toolkit.models import CategorizeConfig
@@ -206,49 +212,34 @@ def test_categorize(root, capsys):
         " it changes the category of 1 categorized label(s), e.g. 'VIR LIVRET A'. Propose"
         " another change, or none.\n",
     ]
-    assert agent.files[0]["uncategorized.csv"] == (
-        "Id,Account,Date,Label,Amount,Details\n"
-        "1,jdupont-CEP-LVR,2024-11-05,CB BIGSTORE*STREAMPL FACT 051124,-12.99,\n"
-        "2,jdupont-CEP-LVR,2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,\n"
-        '3,jdupont-CEP-LVR,2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,\n'
-    )
-    assert agent.files[0]["history.csv"] == (
-        "Label,Type,Category,Transactions,Accounts,Rule\n"
-        "CB CAFE DU MARCHE FACT 021024,expense,food/restaurant,1,jdupont-CEP-LVR,1\n"
-        "CB LA BONNE PIZZA FACT 121024,expense,food/restaurant,1,jdupont-CEP-LVR,\n"
-        "CB STREAMPLUS FAMILY FACT 051024,expense,leisure/streaming,1,jdupont-CEP-LVR,2\n"
-        "CB SUPERMARCHE CENTRAL FACT 201124,expense,food/supermarket,1,jdupont-CEP-LVR,3\n"
-        "VIR LIVRET A,transfer,/,1,jdupont-CEP-LVR,\n"
-    )
-    assert agent.files[0]["rules.csv"] == (
-        "Rule,Expr,Type,Category,Description\n"
-        "1,.*CAFE DU MARCHE.*,expense,food/restaurant,\n"
-        "2,.*STREAMPLUS.*,expense,leisure/streaming,\n"
-        "3,.*SUPERMARCHE.*,expense,food/supermarket,\n"
-    )
-    assert agent.files[0]["categories.txt"] == (
-        "food/restaurant\nfood/supermarket\nleisure/streaming\n"
-    )
-
-    # And the next calls get the files with the accepted changes
-    assert agent.files[1]["uncategorized.csv"] == (
-        "Id,Account,Date,Label,Amount,Details\n"
-        "2,jdupont-CEP-LVR,2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,\n"
-        '3,jdupont-CEP-LVR,2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,\n'
-    )
-    assert (
-        "CB BIGSTORE*STREAMPL FACT 051124,expense,leisure/streaming,1,jdupont-CEP-LVR,2\n"
-        in agent.files[1]["history.csv"]
-    )
-    assert agent.files[2]["rules.csv"] == (
-        "Rule,Expr,Type,Category,Description\n"
-        "1,.*CAFE DU MARCHE.*,expense,food/restaurant,\n"
-        "2,(?i).*STREAMPL.*,expense,leisure/streaming,\n"
-        "3,.*SUPERMARCHE.*,expense,food/supermarket,\n"
-        '4,.*LA BONNE PIZZA.*,expense,food/restaurant,"La Bonne Pizza is a pizzeria,'
-        " categorized by hand as a restaurant in October:\n"
-        "'CB LA BONNE PIZZA FACT 121024'.\"\n"
-    )
+    # And only the data similar to each transaction is shared, without the accounts
+    no_history = "Label,Type,Category,Transactions,Rule\n"
+    no_rules = "Rule,Expr,Type,Category,Description\n"
+    categories = "food/restaurant\nfood/supermarket\nleisure/streaming\n"
+    assert agent.files[0] == {
+        "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
+        "1,2024-11-05,CB BIGSTORE*STREAMPL FACT 051124,-12.99,\n",
+        "history.csv": no_history
+        + "CB STREAMPLUS FAMILY FACT 051024,expense,leisure/streaming,1,2\n",
+        "rules.csv": no_rules + "2,.*STREAMPLUS.*,expense,leisure/streaming,\n",
+        "categories.txt": categories,
+    }
+    assert agent.files[1] == {
+        "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
+        "2,2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,\n",
+        "history.csv": no_history
+        + "CB LA BONNE PIZZA FACT 121024,expense,food/restaurant,1,\n",
+        "rules.csv": no_rules,
+        "categories.txt": categories,
+    }
+    assert agent.files[2] == {
+        "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
+        '3,2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,\n',
+        "history.csv": no_history,
+        "rules.csv": no_rules,
+        "categories.txt": categories,
+    }
+    assert agent.files[3] == agent.files[2]
 
     # And the user is asked to review each valid proposal
     assert user.questions == [QUESTION, QUESTION]
@@ -293,7 +284,7 @@ For each of the others, Claude Code proposes a change of the auto-complete rules
 ---------------
 Uncategorized transaction (3 left):
   2024-11-05  jdupont-CEP-LVR  CB BIGSTORE*STREAMPL FACT 051124  -12.99
-Asking Claude Code...
+Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 1 rule(s))...
 Proposal:
   Action:      update rule 2
   Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
@@ -306,7 +297,7 @@ Saved: rule 2 updated, 1 transaction(s) categorized.
 ---------------
 Uncategorized transaction (2 left):
   2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
-Asking Claude Code...
+Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 0 rule(s))...
 Proposal:
   Action:      add rule 4
   Expression:  '.*LA BONNE PIZZA.*'
@@ -320,7 +311,7 @@ Saved: rule 4 added, 1 transaction(s) categorized.
 ---------------
 Uncategorized transaction (1 left):
   2024-11-28  jdupont-CEP-LVR  VIR SEPA JEAN DUPONT, REMBOURSEMENT  25.0
-Asking Claude Code...
+Asking Claude Code (shared: 1 uncategorized transaction(s), 0 categorized label(s), 0 rule(s))...
 Rejected proposal: add rule '.*VIR.*' (expense, food/restaurant): it changes the category of \
 1 categorized label(s), e.g. 'VIR LIVRET A'.
 Asking Claude Code for another proposal...
@@ -458,7 +449,7 @@ def test_categorize_interrupted(root, capsys):
     # is for all months
     assert capsys.readouterr().out.endswith(
         f"""\
-Asking Claude Code...
+Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 1 rule(s))...
 
 Interrupted.
 ---------------
@@ -489,7 +480,7 @@ def test_categorize_agent_failure(root, capsys):
     assert "'(?i).*STREAMPL.*'" in read_config(root)
     assert capsys.readouterr().out.endswith(
         f"""\
-Asking Claude Code...
+Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 0 rule(s))...
 ---------------
 Rules added: 0.
 Rules updated: 1 (rule 2).
@@ -581,10 +572,13 @@ def test_categorize_with_details_of_downloads(root, capsys):
         " Categorie: Alimentation; Sous categorie: Restaurant"
     )
     assert agent.files[0]["uncategorized.csv"] == (
-        "Id,Account,Date,Label,Amount,Details\n"
-        f"1,jdupont-CEP-LVR,2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,{details}\n"
+        "Id,Date,Label,Amount,Details\n"
+        f"1,2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,{details}\n"
     )
-    assert f"\n  Details: {details}\nAsking Claude Code...\n" in capsys.readouterr().out
+    assert (
+        f"\n  Details: {details}\nAsking Claude Code (shared: "
+        in capsys.readouterr().out
+    )
 
 
 def test_download_details(cfg):
@@ -622,6 +616,197 @@ def test_categorize_lists_ten_transactions_at_most(root, capsys):
         "    ... and 2 more.\n"
         "Saved: rule 4 added, 12 transaction(s) categorized.\n"
     ) in out
+
+
+# ---------------------------------------------------------------------------------------------
+# Data shared with the agent
+# ---------------------------------------------------------------------------------------------
+
+
+def test_words():
+    # In upper case, without accents, short words and words with digits, e.g. references
+    assert words("CB Café du Marché FACT 191124 REF/AB12") == {
+        "CAFE",
+        "MARCHE",
+        "FACT",
+        "REF",
+    }
+    assert words("(?i).*(STREAMPL|VIDEO\\s?CLUB).*") == {"STREAMPL", "VIDEO", "CLUB"}
+
+
+@pytest.mark.parametrize(
+    "a, b, similar",
+    [
+        ("STREAMPLUS", "STREAMPLUS", True),
+        ("STREAMPL", "STREAMPLUS", True),  # truncated by the bank
+        ("STREAMPLUS", "STRE", True),
+        ("STR", "STREAMPLUS", False),  # too short to be a truncated word
+        ("STREAMPLUS", "STREAMING", False),
+    ],
+)
+def test_similar_words(a, b, similar):
+    assert similar_words(a, b) == similar
+    assert similar_words(b, a) == similar
+
+
+def shared(categorized, uncategorized, rules=(), target=0):
+    """Return the data shared for an uncategorized transaction.
+
+    :param categorized: the categorized transactions: (label, type, category)
+    :param uncategorized: the labels of the uncategorized transactions
+    :param target: the index of the uncategorized transaction to categorize
+    """
+    tx = pd.DataFrame(
+        [(lb, t, *c.split("/")) for lb, t, c in categorized]
+        + [(lb, "expense", "unknown", "unknown") for lb in uncategorized],
+        columns=["Label", "Type", "MainCategory", "SubCategory"],
+    ).assign(Account="jdupont-CEP-LVR")
+    queue = pd.DataFrame(
+        {
+            "Id": range(1, len(uncategorized) + 1),
+            "Account": "jdupont-CEP-LVR",
+            "Date": "2024-11-05",
+            "Label": uncategorized,
+            "Amount": "-12.99",
+            "Details": "",
+        }
+    )
+    history = {}
+    for label, tx_type, cat in categorized:
+        history.setdefault(label, set()).add((tx_type, *cat.split("/")))
+    checker = RuleChecker(list(rules), [], history, Counter(uncategorized))
+    return share(queue.iloc[target], queue, tx, checker, Similarity(tx["Label"]))
+
+
+STREAMPLUS_RULE = Rule(".*STREAMPLUS.*", "expense", "leisure/streaming")
+
+
+def test_share_similar_data_only(tmp_path):
+    data = shared(
+        categorized=[
+            (f"CB STREAMPLUS FAMILY FACT {d:02}1024", "expense", "leisure/streaming")
+            for d in range(1, 6)
+        ]
+        + [
+            ("CB LA BONNE PIZZA FACT 121024", "expense", "food/restaurant"),
+            ("PRLV SEPA OPERATEUR MOBILE ECH/011024 MDT/123", "expense", "home/phone"),
+            ("VIR LIVRET A", "transfer", "/"),
+        ],
+        uncategorized=[
+            "CB BIGSTORE*STREAMPL FACT 051124",
+            "CB LA BONNE PIZZA FACT 141124",
+            "CB Streamplus Kids FACT 201124",
+            "PRLV SEPA ASSURANCE HABITATION ECH/051124 MDT/456",
+        ],
+        rules=[
+            Rule(".*CAFE DU MARCHE.*", "expense", "food/restaurant"),
+            STREAMPLUS_RULE,
+        ],
+    )
+    data.write(tmp_path, ["food/restaurant", "leisure/streaming"])
+
+    # The labels of the merchant, truncated or in another case: 3 of the rule at most
+    assert (tmp_path / "uncategorized.csv").read_text() == (
+        "Id,Date,Label,Amount,Details\n"
+        "1,2024-11-05,CB BIGSTORE*STREAMPL FACT 051124,-12.99,\n"
+        "3,2024-11-05,CB Streamplus Kids FACT 201124,-12.99,\n"
+    )
+    assert (tmp_path / "history.csv").read_text() == (
+        "Label,Type,Category,Transactions,Rule\n"
+        "CB STREAMPLUS FAMILY FACT 011024,expense,leisure/streaming,1,2\n"
+        "CB STREAMPLUS FAMILY FACT 021024,expense,leisure/streaming,1,2\n"
+        "CB STREAMPLUS FAMILY FACT 031024,expense,leisure/streaming,1,2\n"
+    )
+    assert (tmp_path / "rules.csv").read_text() == (
+        "Rule,Expr,Type,Category,Description\n2,.*STREAMPLUS.*,expense,leisure/streaming,\n"
+    )
+    assert data.summary() == (
+        "2 uncategorized transaction(s), 3 categorized label(s), 1 rule(s)"
+    )
+
+
+def test_share_without_generic_words():
+    # Given labels sharing only the words of their type of operation and SEPA fields
+    data = shared(
+        categorized=[
+            ("PRLV SEPA OPERATEUR MOBILE ECH/011024 MDT/123", "expense", "home/phone")
+        ],
+        uncategorized=[
+            "PRLV SEPA ASSURANCE HABITATION ECH/051124 MDT/456",
+            "PRLV SEPA SALLE DE SPORT ECH/051124 MDT/789",
+        ],
+    )
+
+    assert data.summary() == (
+        "1 uncategorized transaction(s), 0 categorized label(s), 0 rule(s)"
+    )
+
+
+def test_share_without_frequent_words():
+    # Given a word in many labels, e.g. a city
+    categorized = [
+        (
+            f"CB MERCHANT{chr(65 + i // 26)}{chr(65 + i % 26)} BORDEAUX",
+            "expense",
+            "food/restaurant",
+        )
+        for i in range(60)
+    ]
+
+    data = shared(categorized, uncategorized=["CB BOULANGERIE BORDEAUX"])
+
+    assert data.summary() == (
+        "1 uncategorized transaction(s), 0 categorized label(s), 0 rule(s)"
+    )
+
+
+def test_share_at_most():
+    # Given many similar transactions, categorized by hand in 6 categories
+    categorized = [
+        (f"CB STREAMPLUS {c}{n} FACT", "expense", f"leisure/{c}")
+        for c in "abcdef"
+        for n in "ghij"
+    ]
+    uncategorized = [f"CB STREAMPLUS FACT {d:02}1124" for d in range(1, 21)]
+
+    data = shared(categorized, uncategorized)
+
+    # Then 3 labels at most per category, 15 in total, and 10 other uncategorized transactions
+    assert data.history["Category"].value_counts().max() == 3
+    assert len(data.history) == 15
+    assert list(data.uncategorized["Id"]) == list(range(1, 12))
+
+
+def test_share_rarer_words_first():
+    # Given a store selling many merchants, and a merchant seen once
+    categorized = [
+        (f"CB BIGSTORE {c}{n} FACT", "expense", f"shopping/{c}")
+        for c in "abcdef"
+        for n in "ghij"
+    ] + [("CB STREAMPLUS FAMILY FACT 051024", "expense", "leisure/streaming")]
+
+    data = shared(categorized, ["CB BIGSTORE*STREAMPL FACT 051124"])
+
+    # Then the label of the merchant is shared first, before those of the store
+    assert len(data.history) == 15
+    assert data.history["Label"].iloc[0] == "CB STREAMPLUS FAMILY FACT 051024"
+
+
+def test_share_rule_by_its_expression(tmp_path):
+    # Given a rule without categorized transaction, matching another spelling of the merchant
+    videoclub = Rule(
+        "(?i).*VIDEO ?CLUB.*", "expense", "leisure/streaming", "Films.\n\nOn demand."
+    )
+
+    data = shared(
+        [], ["CB VIDEOCLUBPLUS FACT 051124"], rules=[STREAMPLUS_RULE, videoclub]
+    )
+    data.write(tmp_path, [])
+
+    assert (tmp_path / "rules.csv").read_text() == (
+        "Rule,Expr,Type,Category,Description\n"
+        '2,(?i).*VIDEO ?CLUB.*,expense,leisure/streaming,"Films.\n\nOn demand."\n'
+    )
 
 
 # ---------------------------------------------------------------------------------------------
