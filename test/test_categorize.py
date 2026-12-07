@@ -1150,7 +1150,7 @@ def test_check_accepted(checker, change, labels):
         (
             # The rule of Streamplus now matches the labels of the next rule, of Bigstore
             {"action": "update", "rule": 2, "expr": "(?i).*(STREAMPL|BIGSTORE).*"},
-            "it changes the category of 1 categorized label(s),"
+            "it changes the category of 2 categorized label(s),"
             " e.g. 'CB BIGSTORE CLOUD FACT 151024'",
         ),
         (
@@ -1162,6 +1162,13 @@ def test_check_accepted(checker, change, labels):
             },
             "it changes the category of 1 categorized label(s),"
             " e.g. 'CB LA BONNE PIZZA FACT 121024'",
+        ),
+        # An uncategorized label keeps the outcome of the rule matching it, rule 3, even if the
+        # change categorizes another label: 'CB Streamplus Family FACT 051224'
+        (
+            {"action": "update", "rule": 2, "expr": "(?i).*STREAMPL.*"},
+            "it changes the category of 1 categorized label(s),"
+            " e.g. 'CB BIGSTORE*STREAMPL FACT 051124'",
         ),
         (
             {
@@ -1237,11 +1244,13 @@ def test_check_rule_without_category(checker):
 
 
 def test_check_changes_in_sequence(checker):
-    first = RuleChange.load({"action": "update", "rule": 2, "expr": "(?i).*STREAMP.*"})
+    first = RuleChange.load(
+        {"action": "update", "rule": 2, "expr": "(?i).*STREAMPLUS.*"}
+    )
     second = RuleChange.load(
         {
             "action": "add",
-            "expr": "(?i).*STREAMPL.*",
+            "expr": "(?i).*STREAMPLUS FAMILY.*",
             "type": "expense",
             "cat": "leisure/streaming",
         }

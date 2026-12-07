@@ -220,9 +220,9 @@ class RuleChecker:
     """Check the rule changes against the transactions, and keep the rules with the applied
     changes.
 
-    A change is rejected when it changes the outcome of a categorized label: the outcome of the
-    rule matching it, or for a label that no rule matches, the category given by hand. It is also
-    rejected when it categorizes no uncategorized transaction.
+    A change is rejected when it changes the outcome of a label: the outcome of the rule matching
+    it, even for an uncategorized transaction, or for a label that no rule matches, the category
+    given by hand. It is also rejected when it categorizes no uncategorized transaction.
     """
 
     def __init__(
@@ -315,9 +315,9 @@ class RuleChecker:
 
         broken = []
         for label in changed:
-            if label not in self.history:
-                continue
             old_i, new_i = self.first[label], first[label]
+            if old_i is None and label not in self.history:
+                continue  # an uncategorized label that the change categorizes
             new_outcome = None if new_i is None else rules[new_i].outcome
             expected = (
                 self.history[label] if old_i is None else {self.rules[old_i].outcome}
