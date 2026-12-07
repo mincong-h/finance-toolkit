@@ -70,15 +70,27 @@ accounts:
 
 # Categories
 # ----------
-# Declare categories here. Format: `$mainCategory/$subCategory`. Order is not
-# important, but it is recommended to declare your list in alphabetic order
-# for better readability.
+# Declare categories here. Each category has:
+# - name: `$mainCategory/$subCategory`.
+# - desc: optional, what the category contains, on one or several paragraphs.
+#   It helps to categorize the transactions, e.g. the command `categorize`
+#   shares it with Claude Code to choose the category of a merchant.
+# Order is not important, but it is recommended to declare your list in
+# alphabetic order for better readability.
 #
 categories:
-  - food/restaurant
-  - food/supermarket
-  - food/work
-  - gouv/tax
+  - name: food/restaurant
+    desc: |-
+      Meals and drinks in restaurants, cafés and bars, including take-away and
+      delivery.
+
+      Not the meals at work, see food/work.
+  - name: food/supermarket
+    desc: Groceries in supermarkets, local shops and markets.
+  - name: food/work
+    desc: Meals at work, e.g. the canteen, or meal vouchers.
+  - name: gouv/tax
+    desc: Taxes paid to the government, e.g. income tax or property tax.
 
 # Categories to rename
 # --------------------
@@ -109,6 +121,15 @@ auto-complete:
   - expr: '.*FRANPRIX 5584.*'
     type: expense
     cat: food/restaurant
+
+# Categorize
+# ----------
+# Optional configuration of the command `categorize`, which categorizes the
+# uncategorized transactions with the changes of the auto-complete rules proposed by
+# Claude Code. See docs/categorize.md.
+#
+# categorize:
+#   command: claude  # the executable of Claude Code, default: claude
 
 # Download Directory
 # ------------------

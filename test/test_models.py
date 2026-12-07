@@ -1,4 +1,4 @@
-from finance_toolkit.models import Summary
+from finance_toolkit.models import Category, Configuration, Summary
 
 
 # ---------- Class: Summary ----------
@@ -44,16 +44,21 @@ Finished."""
 
 
 def test_configuration_categories(cfg):
-    cfg.category_set.update(
-        [
-            "food/supermarket",
-            "food/restaurant",
-            "food/restaurant",  # duplicate
-            "gouv/tax",
-            "food/work",
-        ]
+    cfg = Configuration(
+        accounts=[],
+        categories=[
+            Category("food/supermarket"),
+            Category("food/restaurant", "Meals in restaurants."),
+            Category("gouv/tax"),
+            Category("food/work"),
+        ],
+        categories_to_rename={},
+        autocomplete=[],
+        download_dir=cfg.download_dir,
+        root_dir=cfg.root_dir,
+        exchange_rate_cfg=cfg.exchange_rate_cfg,
     )
-    # results are unique
+    # results are sorted
     assert cfg.categories() == [
         "food/restaurant",
         "food/supermarket",
@@ -66,3 +71,5 @@ def test_configuration_categories(cfg):
         "food/supermarket",
         "food/work",
     ]
+    # with their description
+    assert cfg.category_dict["food/restaurant"].desc == "Meals in restaurants."

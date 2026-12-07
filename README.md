@@ -32,6 +32,7 @@ finance situation by collecting data from different companies.
 
 Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
+  finance-toolkit [options] categorize [--month YYYY-MM]
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
@@ -40,6 +41,8 @@ Usage:
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
+  categorize          Categorize the uncategorized transactions one by one: review the changes of
+                      the auto-complete rules proposed by Claude Code. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.
@@ -48,8 +51,8 @@ Arguments:
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
-  -m --month YYYY-MM       With 'move', only move the transactions of the given month, e.g.
-                           2026-11. Balances and exchange rates are moved for all dates.
+  -m --month YYYY-MM       Only handle the transactions of the given month, e.g. 2026-11. With
+                           'move', balances and exchange rates are moved for all dates.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 ```
@@ -165,6 +168,40 @@ are skipped, while the balances and exchange rates are moved for all dates:
 ```sh
 finance-toolkit move --month 2026-11
 ```
+
+The transactions that no auto-complete rule matches are imported with the category
+`unknown/unknown`. To categorize them, the command `categorize` asks a coding agent, Claude Code,
+to propose a change of the auto-complete rules for each of them, and you accept it or not. The
+command `move` offers to run it when it imports uncategorized transactions. See
+[Categorize](docs/categorize.md).
+
+```sh
+finance-toolkit categorize
+```
+
+## Categories
+
+The categories of the expenses are declared in the section `categories` of the
+configuration file (`finance-tools.yml`). Each category has a name, as
+`$mainCategory/$subCategory`, and an optional description (`desc`), on one or
+several paragraphs. The description tells what the category contains, to
+categorize the transactions, e.g. with the command `categorize`:
+
+```yaml
+categories:
+  - name: food/restaurant
+    desc: |-
+      Meals and drinks in restaurants, cafés and bars, including take-away and
+      delivery.
+
+      Not the meals at work, see food/work.
+  - name: food/work
+    desc: Meals at work, e.g. the canteen, or meal vouchers.
+```
+
+A category used to be declared as a name only (`- food/restaurant`): this format
+is no longer supported. Replace each of them by an object with its name, e.g.
+`- name: food/restaurant`, and add its description.
 
 ## Currency
 

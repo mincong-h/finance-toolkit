@@ -1,6 +1,7 @@
 """Finance Tools"""
 
 import os
+from collections import Counter
 from pathlib import Path
 import re
 from typing import List, Dict, Optional
@@ -15,10 +16,19 @@ from .account import (
     OctoberAccount,
 )
 from .bnp import BnpAccount
+from .categorize import offer_to_categorize
 from .boursorama import BoursoramaAccount
 from .caisse_epargne import CaisseEpargneAccount
 from .fortuneo import FortuneoAccount
-from .models import Configuration, Summary, TxCompletion, TxType, ExchangeRateConfig
+from .models import (
+    CategorizeConfig,
+    Category,
+    Configuration,
+    ExchangeRateConfig,
+    Summary,
+    TxCompletion,
+    TxType,
+)
 from .pipeline import AccountParser
 from .pipeline_factory import PipelineFactory
 from .revolut import RevolutAccount
@@ -166,8 +176,14 @@ class Configurator:
             )
 
     @classmethod
-    def load_categories(cls, raw: List[str]) -> List[str]:
-        return [] if raw is None else raw
+    def load_categories(cls, raw: Optional[List]) -> List[Category]:
+        categories = [] if raw is None else [Category.load(c) for c in raw]
+        duplicates = sorted(
+            name for name, n in Counter(c.name for c in categories).items() if n > 1
+        )
+        if duplicates:
+            raise ValueError(f"Duplicate categories: {', '.join(duplicates)}.")
+        return categories
 
     @classmethod
     def load_autocomplete(cls, raw: List) -> List[TxCompletion]:
@@ -195,6 +211,8 @@ class Configurator:
             download_dir=download_dir,
             root_dir=root_dir,
             exchange_rate_cfg=exchange_rate_cfg,
+            categorize_cfg=CategorizeConfig.load(data.get("categorize")),
+            cfg_path=path,
         )
 
     @classmethod
@@ -288,6 +306,9 @@ def move(cfg: Configuration, month: Optional[str] = None):
     :param month: the month of the transactions to move, in format YYYY-MM, e.g. "2026-11". The
         transactions of other months are skipped. Balances and exchange rates are not filtered.
         Default: all months are moved.
+
+    If transactions of the months moved are uncategorized, the user is asked whether to
+    categorize them now with Claude Code, see `offer_to_categorize()`.
     """
     paths = [child for child in cfg.download_dir.iterdir() if child.is_file()]
     summary = Summary(cfg)
@@ -301,6 +322,14 @@ def move(cfg: Configuration, month: Optional[str] = None):
         if re.match(r"Webstat_Export_(.+)\.csv", path.name):
             factory.new_exchange_rate_pipeline().run(path, summary)
     print(summary)
+
+    # The monthly transaction files are in folders named by month, e.g. "2026-11"
+    months = {
+        t.parent.name
+        for t in summary.targets
+        if re.fullmatch(r"\d{4}-\d{2}", t.parent.name)
+    }
+    offer_to_categorize(cfg, months)
 
 
 def convert(cfg: Configuration):

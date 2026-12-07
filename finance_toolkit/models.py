@@ -1,8 +1,9 @@
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Set, Dict, Pattern
+from typing import List, Set, Dict, Optional, Pattern
 
 from .account import Account
 
@@ -44,12 +45,53 @@ class TxType(str, Enum):
         return {m.value for m in TxType}
 
 
+@dataclass(frozen=True)
+class Category:
+    """A category of the expenses, declared in the section `categories` of finance-tools.yml."""
+
+    # The main category and the sub-category, as "main/sub", e.g. "food/restaurant"
+    name: str
+    # What the category contains, on one or several paragraphs, to categorize the transactions,
+    # e.g. by Claude Code with the command `categorize`. Optional.
+    desc: str = ""
+
+    @staticmethod
+    def load(raw) -> "Category":
+        """
+        Load a category from the configuration, declared in YAML as follows:
+
+        .. code-block:: yaml
+
+            name: food/restaurant
+            desc: |-
+              Meals and drinks in restaurants, cafés and bars, including take-away.
+
+        :param raw: the category, as a dictionary
+        :return: a new category
+        """
+        if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
+            raise ValueError(
+                f"Invalid category {raw!r}: expected an object with a name and a description,"
+                " e.g. {name: food/restaurant, desc: Meals in restaurants.}"
+                " See finance-tools.sample.yml."
+            )
+        unknown = sorted(set(raw) - {"name", "desc"})
+        if unknown:
+            raise ValueError(
+                f"Invalid category {raw['name']!r}: unknown field(s) {', '.join(unknown)},"
+                " expected name and desc."
+            )
+        return Category(name=raw["name"], desc=str(raw.get("desc") or "").strip())
+
+
 @dataclass
 class TxCompletion:
     regex: Pattern
     tx_type: str
     main_category: str
     sub_category: str
+    # Why the rule exists, optional
+    desc: str = ""
 
     def match(self, label: str):
         return self.regex.match(label)
@@ -74,6 +116,7 @@ class TxCompletion:
             tx_type=pattern["type"],
             main_category=pattern["cat"].split("/")[0],
             sub_category=pattern["cat"].split("/")[1],
+            desc=str(pattern.get("desc") or ""),
         )
 
 
@@ -99,6 +142,21 @@ class ExchangeRateConfig:
         return "EUR"
 
 
+@dataclass
+class CategorizeConfig:
+    """Configuration of the command `categorize`, see docs/categorize.md."""
+
+    # Executable of Claude Code, the coding agent improving the auto-complete rules.
+    command: str = "claude"
+
+    @staticmethod
+    def load(raw: Optional[Dict]) -> "CategorizeConfig":
+        raw = raw or {}
+        return CategorizeConfig(
+            command=os.path.expanduser(str(raw.get("command", "claude"))),
+        )
+
+
 class Configuration:
     """
     Type-safe representation of the user configuration.
@@ -107,20 +165,26 @@ class Configuration:
     def __init__(
         self,
         accounts: List[Account],
-        categories: List[str],
+        categories: List[Category],
         categories_to_rename: Dict[str, str],
         autocomplete: List[TxCompletion],
         download_dir: Path,
         root_dir: Path,
         exchange_rate_cfg: ExchangeRateConfig,
+        categorize_cfg: Optional[CategorizeConfig] = None,
+        cfg_path: Optional[Path] = None,
     ):
         self.accounts: List[Account] = accounts
-        self.category_set: Set[str] = set(categories)
+        # The categories, by name
+        self.category_dict: Dict[str, Category] = {c.name: c for c in categories}
         self.categories_to_rename = categories_to_rename
         self.autocomplete: List[TxCompletion] = autocomplete
         self.download_dir: Path = download_dir
         self.root_dir: Path = root_dir
         self.exchange_rate_cfg: ExchangeRateConfig = exchange_rate_cfg
+        self.categorize_cfg: CategorizeConfig = categorize_cfg or CategorizeConfig()
+        # Path of the configuration file, default: finance-tools.yml in the root directory
+        self.cfg_path: Path = cfg_path or root_dir / "finance-tools.yml"
 
     def as_dict(self) -> Dict[str, Account]:
         return {a.id: a for a in self.accounts}
@@ -132,7 +196,7 @@ class Configuration:
         :param cat_filter: optional category filter, default to no-op filter (do nothing)
         :return: categories without duplicate, order is guaranteed
         """
-        return sorted(c for c in filter(cat_filter, self.category_set))
+        return sorted(c for c in filter(cat_filter, self.category_dict))
 
     @property
     def exchange_rate_csv_path(self) -> Path:

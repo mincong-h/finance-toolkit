@@ -11,6 +11,7 @@ from finance_toolkit.version import version_string
 
 CURRENT_USAGE = """Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
+  finance-toolkit [options] categorize [--month YYYY-MM]
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
@@ -25,6 +26,8 @@ finance situation by collecting data from different companies.
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
+  categorize          Categorize the uncategorized transactions one by one: review the changes of
+                      the auto-complete rules proposed by Claude Code. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.
@@ -33,8 +36,8 @@ Arguments:
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
-  -m --month YYYY-MM       With 'move', only move the transactions of the given month, e.g.
-                           2026-11. Balances and exchange rates are moved for all dates.
+  -m --month YYYY-MM       Only handle the transactions of the given month, e.g. 2026-11. With
+                           'move', balances and exchange rates are moved for all dates.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 """
@@ -148,6 +151,25 @@ def test_categories_with_unknown_prefix(capsys, sample):
     assert captured.out == ""
 
 
+def test_categories_in_old_format(sample):
+    # Given categories declared as names only, before they had a description
+    cfg_path = sample / "finance-tools.yml"
+    text = cfg_path.read_text()
+    start = text.index("categories:\n")
+    end = text.index("# Categories to rename", start)
+    cfg_path.write_text(text[:start] + "categories:\n  - food/restaurant\n\n" + text[end:])
+
+    sys.argv[1:] = ["--finance-root", str(sample), "categories"]
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == (
+        f"Invalid configuration {cfg_path}: Invalid category 'food/restaurant': expected an"
+        " object with a name and a description, e.g. {name: food/restaurant, desc: Meals in"
+        " restaurants.} See finance-tools.sample.yml."
+    )
+
+
 def test_merge(tmpdir, capsys):
     d = Path(tmpdir.strpath)
     root_dir = d / "finance"
@@ -172,7 +194,8 @@ accounts:
     id: '****0002'
 
 categories:
-  - food/restaurant
+  - name: food/restaurant
+    desc: Meals in restaurants.
 
 categories_to_rename:
   tax/income-tax: gouv/tax
@@ -417,7 +440,7 @@ def test_move_with_invalid_month(tmpdir, month):
 
 
 @pytest.mark.parametrize("command", ["cat", "convert", "convert-and-merge", "merge"])
-def test_month_is_only_for_move(sample, command):
+def test_month_is_only_for_move_and_categorize(sample, command):
     # The option --month is not supported by the other commands: the usage is printed
     sys.argv[1:] = ["--finance-root", str(sample), command, "--month", "2019-12"]
     with pytest.raises(SystemExit) as exc:
