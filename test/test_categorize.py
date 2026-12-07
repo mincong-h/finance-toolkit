@@ -29,7 +29,7 @@ from finance_toolkit.categorize import (
     words,
     write_rules,
 )
-from finance_toolkit.models import CategorizeConfig
+from finance_toolkit.models import CategorizeConfig, Category
 from finance_toolkit.tx import Configurator
 from test.test_agent import fake_claude
 
@@ -41,9 +41,14 @@ accounts:
     id: '12345678'
 
 categories:
-  - food/restaurant
-  - food/supermarket
-  - leisure/streaming
+  - name: food/restaurant
+    desc: |-
+      Meals in restaurants, cafés and bars.
+
+      Not the groceries.
+  - name: food/supermarket
+  - name: leisure/streaming
+    desc: Subscriptions to music and videos.
 
 categories_to_rename:
 
@@ -215,14 +220,19 @@ def test_categorize(root, capsys):
     # And only the data similar to each transaction is shared, without the accounts
     no_history = "Label,Type,Category,Transactions,Rule\n"
     no_rules = "Rule,Expr,Type,Category,Description\n"
-    categories = "food/restaurant\nfood/supermarket\nleisure/streaming\n"
+    categories = (
+        "Category,Description\n"
+        'food/restaurant,"Meals in restaurants, cafés and bars.\n\nNot the groceries."\n'
+        "food/supermarket,\n"
+        "leisure/streaming,Subscriptions to music and videos.\n"
+    )
     assert agent.files[0] == {
         "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
         "1,2024-11-05,CB BIGSTORE*STREAMPL FACT 051124,-12.99,\n",
         "history.csv": no_history
         + "CB STREAMPLUS FAMILY FACT 051024,expense,leisure/streaming,1,2\n",
         "rules.csv": no_rules + "2,.*STREAMPLUS.*,expense,leisure/streaming,\n",
-        "categories.txt": categories,
+        "categories.csv": categories,
     }
     assert agent.files[1] == {
         "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
@@ -230,14 +240,14 @@ def test_categorize(root, capsys):
         "history.csv": no_history
         + "CB LA BONNE PIZZA FACT 121024,expense,food/restaurant,1,\n",
         "rules.csv": no_rules,
-        "categories.txt": categories,
+        "categories.csv": categories,
     }
     assert agent.files[2] == {
         "uncategorized.csv": "Id,Date,Label,Amount,Details\n"
         '3,2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,\n',
         "history.csv": no_history,
         "rules.csv": no_rules,
-        "categories.txt": categories,
+        "categories.csv": categories,
     }
     assert agent.files[3] == agent.files[2]
 
@@ -703,7 +713,7 @@ def test_share_similar_data_only(tmp_path):
             STREAMPLUS_RULE,
         ],
     )
-    data.write(tmp_path, ["food/restaurant", "leisure/streaming"])
+    data.write(tmp_path, [Category("leisure/streaming", "Music and videos.")])
 
     # The labels of the merchant, truncated or in another case: 3 of the rule at most
     assert (tmp_path / "uncategorized.csv").read_text() == (
@@ -722,6 +732,9 @@ def test_share_similar_data_only(tmp_path):
     )
     assert data.summary() == (
         "2 uncategorized transaction(s), 3 categorized label(s), 1 rule(s)"
+    )
+    assert (tmp_path / "categories.csv").read_text() == (
+        "Category,Description\nleisure/streaming,Music and videos.\n"
     )
 
 

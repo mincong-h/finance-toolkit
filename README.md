@@ -179,6 +179,30 @@ command `move` offers to run it when it imports uncategorized transactions. See
 finance-toolkit categorize
 ```
 
+## Categories
+
+The categories of the expenses are declared in the section `categories` of the
+configuration file (`finance-tools.yml`). Each category has a name, as
+`$mainCategory/$subCategory`, and an optional description (`desc`), on one or
+several paragraphs. The description tells what the category contains, to
+categorize the transactions, e.g. with the command `categorize`:
+
+```yaml
+categories:
+  - name: food/restaurant
+    desc: |-
+      Meals and drinks in restaurants, cafés and bars, including take-away and
+      delivery.
+
+      Not the meals at work, see food/work.
+  - name: food/work
+    desc: Meals at work, e.g. the canteen, or meal vouchers.
+```
+
+A category used to be declared as a name only (`- food/restaurant`): this format
+is no longer supported. Replace each of them by an object with its name, e.g.
+`- name: food/restaurant`, and add its description.
+
 ## Currency
 
 Currently, Finance Toolkit supports multiple currencies, such as euro (EUR) and US dollar (USD).

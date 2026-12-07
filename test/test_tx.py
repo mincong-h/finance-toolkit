@@ -8,6 +8,7 @@ from pandas.testing import assert_frame_equal
 from finance_toolkit import tx
 from finance_toolkit.account import Account
 from finance_toolkit.models import (
+    Category,
     Configuration,
     TxCompletion,
 )
@@ -28,7 +29,7 @@ import pytest
 
 
 def test_read_bnp_tx_ok(cfg):
-    cfg.category_set.add("food/workfood")
+    cfg.category_dict["food/workfood"] = Category("food/workfood")
 
     csv = cfg.root_dir / "2019-03.mhuang-CHQ.csv"
     csv.write_text(
@@ -54,7 +55,7 @@ Date,Label,Amount,Type,MainCategory,SubCategory
 
 @patch("builtins.print")
 def test_read_bnp_tx_validate_errors(mocked_print, cfg):
-    cfg.category_set.add("food/restaurant")
+    cfg.category_dict["food/restaurant"] = Category("food/restaurant")
 
     csv = cfg.root_dir / "2019-03.mhuang-CHQ.csv"
     csv.write_text(
@@ -96,7 +97,7 @@ def test_read_boursorama_tx_ok(cfg):
             regex=re.compile(r".*ROYAL PLAISANC.*"),
         )
     )
-    cfg.category_set.add("food/restaurant")
+    cfg.category_dict["food/restaurant"] = Category("food/restaurant")
 
     csv = cfg.root_dir / "2019-06.mhuang-BRS-CHQ.csv"
     csv.write_text(
@@ -125,7 +126,7 @@ def test_read_boursorama_tx_validation_errors(mocked_print, cfg):
     """
     Ensure validation errors are handled correctly.
     """
-    cfg.category_set.add("food/restaurant")
+    cfg.category_dict["food/restaurant"] = Category("food/restaurant")
 
     csv = cfg.root_dir / "2019-06.mhuang-BRS-CHQ.csv"
     csv.write_text(
@@ -304,7 +305,7 @@ def test_rename_categories(cfg: Configuration):
 
 
 def test_validate_tx(cfg):
-    cfg.category_set.add("food/workfood")
+    cfg.category_dict["food/workfood"] = Category("food/workfood")
 
     err1 = tx.validate_tx(
         pd.Series(
@@ -375,18 +376,51 @@ def test_configurator_load_categories_with_content():
     cfg = yaml.safe_load(
         """\
 categories:
-  - a/1
-  - a/2
-  - b/1
-  - b/2
+  - name: a/1
+    desc: |
+      First line,
+      second line.
+
+      Second paragraph.
+  - name: a/2
+    desc: One line.
+  - name: b/1
 """
     )
     assert Configurator.load_categories(cfg["categories"]) == [
-        "a/1",
-        "a/2",
-        "b/1",
-        "b/2",
+        Category("a/1", "First line,\nsecond line.\n\nSecond paragraph."),
+        Category("a/2", "One line."),
+        Category("b/1", ""),
     ]
+
+
+@pytest.mark.parametrize(
+    "categories, error",
+    [
+        (
+            "- a/1",
+            "Invalid category 'a/1': expected an object with a name and a description,"
+            " e.g. {name: food/restaurant, desc: Meals in restaurants.}"
+            " See finance-tools.sample.yml.",
+        ),
+        (
+            "- desc: No name.",
+            "Invalid category {'desc': 'No name.'}: expected an object with a name",
+        ),
+        (
+            "- {name: a/1, description: Typo.}",
+            "Invalid category 'a/1': unknown field(s) description, expected name and desc.",
+        ),
+        (
+            "- {name: a/1}\n- {name: b/1}\n- {name: a/1, desc: Again.}",
+            "Duplicate categories: a/1.",
+        ),
+    ],
+)
+def test_configurator_load_categories_invalid(categories, error):
+    with pytest.raises(ValueError) as e:
+        Configurator.load_categories(yaml.safe_load(categories))
+    assert str(e.value).startswith(error)
 
 
 def test_configurator_load_categories_without_content():

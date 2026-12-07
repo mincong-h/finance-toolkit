@@ -1,6 +1,7 @@
 """Finance Tools"""
 
 import os
+from collections import Counter
 from pathlib import Path
 import re
 from typing import List, Dict, Optional
@@ -21,6 +22,7 @@ from .caisse_epargne import CaisseEpargneAccount
 from .fortuneo import FortuneoAccount
 from .models import (
     CategorizeConfig,
+    Category,
     Configuration,
     ExchangeRateConfig,
     Summary,
@@ -174,8 +176,14 @@ class Configurator:
             )
 
     @classmethod
-    def load_categories(cls, raw: List[str]) -> List[str]:
-        return [] if raw is None else raw
+    def load_categories(cls, raw: Optional[List]) -> List[Category]:
+        categories = [] if raw is None else [Category.load(c) for c in raw]
+        duplicates = sorted(
+            name for name, n in Counter(c.name for c in categories).items() if n > 1
+        )
+        if duplicates:
+            raise ValueError(f"Duplicate categories: {', '.join(duplicates)}.")
+        return categories
 
     @classmethod
     def load_autocomplete(cls, raw: List) -> List[TxCompletion]:

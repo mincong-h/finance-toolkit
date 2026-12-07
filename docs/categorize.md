@@ -114,7 +114,7 @@ script: it then only prints the command to run.
    - `history.csv`: the similar labels of categorized transactions, with their type, category,
      number of transactions, and the rule categorizing them, if any.
    - `rules.csv`: the similar rules, with their descriptions.
-   - `categories.txt`: the categories.
+   - `categories.csv`: the categories, with their descriptions, see [Categories](#categories).
 
    It proposes one change, or none. It cannot run commands, edit files, or access the web.
 3. The command checks the change against all the transactions, and rejects it if it:
@@ -129,6 +129,24 @@ script: it then only prints the command to run.
    are not changed.
 
 To review or revert the changes later, keep your finance folder in a Git repository.
+
+## Categories
+
+The agent chooses the category of a merchant from the descriptions of the categories, declared in
+`finance-tools.yml`. Without a description, it knows only the name of a category, and cannot
+choose between similar ones, e.g. whether a bakery is a restaurant or a food shop: it then
+proposes no change. Describe what each category contains, and what it does not:
+
+```yaml
+categories:
+  - name: food/restaurant
+    desc: |-
+      Meals and drinks in restaurants, cafés and bars, including take-away and delivery.
+
+      Not the bakeries, see food/supermarket.
+  - name: food/supermarket
+    desc: Groceries in supermarkets, local shops, bakeries and markets.
+```
 
 ## Setup
 
@@ -163,7 +181,8 @@ categorize, selected beforehand:
   transaction(s), 6 categorized label(s), 1 rule(s))...`.
 - It shares the dates, labels and amounts of the uncategorized transactions, and the details of
   the downloaded files; the labels, types, categories and numbers of transactions of the
-  categorized ones; and the categories. It does not share the accounts.
+  categorized ones; and all the categories, with their descriptions. It does not share the
+  accounts.
 
 Every change is still checked against all the transactions, shared or not. When a change is
 rejected, the agent gets the reason, with one of the labels whose category the change alters.

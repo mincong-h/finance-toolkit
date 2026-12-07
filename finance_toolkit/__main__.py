@@ -88,7 +88,10 @@ def main():
     logging.debug(f"finance-root={finance_root}")
 
     cfg_path = root / "finance-tools.yml"
-    cfg = Configurator.load(cfg_path)
+    try:
+        cfg = Configurator.load(cfg_path)
+    except ValueError as e:
+        sys.exit(f"Invalid configuration {cfg_path}: {e}")
 
     try:
         run(args, cfg, month)

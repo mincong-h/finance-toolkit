@@ -45,6 +45,45 @@ class TxType(str, Enum):
         return {m.value for m in TxType}
 
 
+@dataclass(frozen=True)
+class Category:
+    """A category of the expenses, declared in the section `categories` of finance-tools.yml."""
+
+    # The main category and the sub-category, as "main/sub", e.g. "food/restaurant"
+    name: str
+    # What the category contains, on one or several paragraphs, to categorize the transactions,
+    # e.g. by Claude Code with the command `categorize`. Optional.
+    desc: str = ""
+
+    @staticmethod
+    def load(raw) -> "Category":
+        """
+        Load a category from the configuration, declared in YAML as follows:
+
+        .. code-block:: yaml
+
+            name: food/restaurant
+            desc: |-
+              Meals and drinks in restaurants, cafés and bars, including take-away.
+
+        :param raw: the category, as a dictionary
+        :return: a new category
+        """
+        if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
+            raise ValueError(
+                f"Invalid category {raw!r}: expected an object with a name and a description,"
+                " e.g. {name: food/restaurant, desc: Meals in restaurants.}"
+                " See finance-tools.sample.yml."
+            )
+        unknown = sorted(set(raw) - {"name", "desc"})
+        if unknown:
+            raise ValueError(
+                f"Invalid category {raw['name']!r}: unknown field(s) {', '.join(unknown)},"
+                " expected name and desc."
+            )
+        return Category(name=raw["name"], desc=str(raw.get("desc") or "").strip())
+
+
 @dataclass
 class TxCompletion:
     regex: Pattern
@@ -126,7 +165,7 @@ class Configuration:
     def __init__(
         self,
         accounts: List[Account],
-        categories: List[str],
+        categories: List[Category],
         categories_to_rename: Dict[str, str],
         autocomplete: List[TxCompletion],
         download_dir: Path,
@@ -136,7 +175,8 @@ class Configuration:
         cfg_path: Optional[Path] = None,
     ):
         self.accounts: List[Account] = accounts
-        self.category_set: Set[str] = set(categories)
+        # The categories, by name
+        self.category_dict: Dict[str, Category] = {c.name: c for c in categories}
         self.categories_to_rename = categories_to_rename
         self.autocomplete: List[TxCompletion] = autocomplete
         self.download_dir: Path = download_dir
@@ -156,7 +196,7 @@ class Configuration:
         :param cat_filter: optional category filter, default to no-op filter (do nothing)
         :return: categories without duplicate, order is guaranteed
         """
-        return sorted(c for c in filter(cat_filter, self.category_set))
+        return sorted(c for c in filter(cat_filter, self.category_dict))
 
     @property
     def exchange_rate_csv_path(self) -> Path:

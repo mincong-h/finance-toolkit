@@ -151,6 +151,25 @@ def test_categories_with_unknown_prefix(capsys, sample):
     assert captured.out == ""
 
 
+def test_categories_in_old_format(sample):
+    # Given categories declared as names only, before they had a description
+    cfg_path = sample / "finance-tools.yml"
+    text = cfg_path.read_text()
+    start = text.index("categories:\n")
+    end = text.index("# Categories to rename", start)
+    cfg_path.write_text(text[:start] + "categories:\n  - food/restaurant\n\n" + text[end:])
+
+    sys.argv[1:] = ["--finance-root", str(sample), "categories"]
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == (
+        f"Invalid configuration {cfg_path}: Invalid category 'food/restaurant': expected an"
+        " object with a name and a description, e.g. {name: food/restaurant, desc: Meals in"
+        " restaurants.} See finance-tools.sample.yml."
+    )
+
+
 def test_merge(tmpdir, capsys):
     d = Path(tmpdir.strpath)
     root_dir = d / "finance"
@@ -175,7 +194,8 @@ accounts:
     id: '****0002'
 
 categories:
-  - food/restaurant
+  - name: food/restaurant
+    desc: Meals in restaurants.
 
 categories_to_rename:
   tax/income-tax: gouv/tax

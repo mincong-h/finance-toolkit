@@ -34,7 +34,7 @@ import yaml
 from pandas import DataFrame
 
 from .agent import AgentError, ClaudeCode
-from .models import Configuration, TxCompletion, TxType
+from .models import Category, Configuration, TxCompletion, TxType
 from .pipeline import UNKNOWN_CATEGORY
 from .pipeline_factory import PipelineFactory
 
@@ -478,7 +478,8 @@ category, with their type, their category, their number of transactions, and the
 rule categorizing them (`Rule`, empty when categorized by hand).
 - `rules.csv`: the rules similar to the transaction, with their number and their description, \
 if any.
-- `categories.txt`: the valid categories.
+- `categories.csv`: the valid categories, with their description (`Description`), if any: \
+what each category contains.
 
 Find the change from:
 1. An existing rule missing the label, e.g. because another bank or card spells or truncates \
@@ -488,9 +489,10 @@ alternation or `(?i)`.
 2. Similar labels in `history.csv` categorized by hand, or other uncategorized transactions of the \
 same merchant: add a rule (action "add") matching them too.
 3. The details given by the bank, to identify the merchant or confirm its category.
+4. The descriptions of the categories, to choose the category of the merchant.
 
 Constraints:
-- Use only the categories of `categories.txt`, and the types expense, income, transfer, tax and \
+- Use only the categories of `categories.csv`, and the types expense, income, transfer, tax and \
 credit. A type other than expense can have no category: `/`.
 - An updated expression must still match all the labels that the rule matches now, and no label \
 categorized differently. The change is checked against all the transactions, shared or not: a \
@@ -528,7 +530,7 @@ SCHEMA = {
         },
         "cat": {
             "type": "string",
-            "description": "For 'add' only: a category of categories.txt, or '/'.",
+            "description": "For 'add' only: a category of categories.csv, or '/'.",
         },
         "reason": {"type": "string"},
     },
@@ -622,12 +624,17 @@ class SharedData:
             f" {len(self.history)} categorized label(s), {len(self.rules)} rule(s)"
         )
 
-    def write(self, directory: Path, categories: List[str]) -> None:
-        """Write the files read by the agent."""
+    def write(self, directory: Path, categories: List[Category]) -> None:
+        """Write the files read by the agent.
+
+        :param categories: the valid categories, with their description
+        """
         self.uncategorized.to_csv(directory / "uncategorized.csv", index=False)
         self.history.to_csv(directory / "history.csv", index=False)
         self.rules.to_csv(directory / "rules.csv", index=False)
-        (directory / "categories.txt").write_text("".join(f"{c}\n" for c in categories))
+        pd.DataFrame(
+            [(c.name, c.desc) for c in categories], columns=["Category", "Description"]
+        ).to_csv(directory / "categories.csv", index=False)
 
 
 def share(
@@ -1126,7 +1133,9 @@ class Review:
         )
         rejected = None
         with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
-            shared.write(Path(d), self.cfg.categories())
+            shared.write(
+                Path(d), [self.cfg.category_dict[c] for c in self.cfg.categories()]
+            )
             for _ in range(ATTEMPTS):
                 print(
                     (
