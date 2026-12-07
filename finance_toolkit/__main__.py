@@ -13,8 +13,8 @@ Usage:
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
-  categorize          Categorize the uncategorized transactions one by one: review the changes of
-                      the auto-complete rules proposed by Claude Code. See docs/categorize.md.
+  categorize          Categorize the uncategorized transactions one by one with Claude Code, and
+                      save the recurring ones as auto-complete rules. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.

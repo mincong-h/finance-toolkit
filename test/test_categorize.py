@@ -13,8 +13,10 @@ from finance_toolkit.agent import AgentError
 from finance_toolkit.caisse_epargne import CaisseEpargneAccount
 from finance_toolkit.categorize import (
     CHOSEN_CATEGORY,
-    PROMPT,
+    RULE_SCHEMA,
+    RULE_TASK,
     SCHEMA,
+    Categorization,
     CategorizeError,
     Rule,
     RuleChange,
@@ -23,10 +25,13 @@ from finance_toolkit.categorize import (
     agent_available,
     apply_rules,
     categorize,
+    check_outcome,
     description,
     download_details,
+    format_rule,
     share,
     similar_words,
+    task,
     update_rules_text,
     words,
     write_rules,
@@ -95,35 +100,47 @@ TX_2024_11 = (
 """
 )
 
-# The changes proposed by the agent
-UPDATE_STREAMPLUS = {
-    "action": "update",
-    "rule": 2,
-    "expr": "(?i).*STREAMPL.*",
+# The categorizations proposed by the agent, with the rules persisting them
+CAT_STREAMPLUS = {
+    "action": "categorize",
+    "type": "expense",
+    "cat": "leisure/streaming",
     "reason": "Truncated label of Streamplus, see 'CB STREAMPLUS FAMILY FACT 051024'.",
+    "rule": {"action": "update", "rule": 2, "expr": "(?i).*STREAMPL.*"},
 }
-ADD_PIZZA = {
-    "action": "add",
-    "expr": ".*LA BONNE PIZZA.*",
+CAT_PIZZA = {
+    "action": "categorize",
     "type": "expense",
     "cat": "food/restaurant",
     "reason": "La Bonne Pizza is a pizzeria, categorized by hand as a restaurant in October:"
     " 'CB LA BONNE PIZZA FACT 121024'.",
+    "rule": {
+        "action": "add",
+        "expr": ".*LA BONNE PIZZA.*",
+        "desc": "La Bonne Pizza is a pizzeria, where we eat out.",
+    },
 }
-ADD_VIR = {
-    "action": "add",
-    "expr": ".*VIR.*",
-    "type": "expense",
-    "cat": "food/restaurant",
-    "reason": "A bad rule.",
+# Without rule: a transfer between people
+CAT_VIR = {
+    "action": "categorize",
+    "type": "transfer",
+    "cat": "/",
+    "reason": "A refund from Jean Dupont, a transfer between people.",
 }
 NONE = {"action": "none", "reason": "A transfer between people, without category."}
 
-QUESTION = "Apply this change? [y]es, [n]o, [q]uit: "
+ACCEPT = (
+    "Accept the category (y), choose another category (c), give more information (i),"
+    " skip (s) or quit (q)? [Y/c/i/s/q]: "
+)
 FEEDBACK = (
     "Choose the category (c) yourself, give more information (i), skip (s) or quit (q)?"
     " [c/i/S/q]: "
 )
+SAVE_RULE = (
+    "Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]: "
+)
+UPDATE = "How to update the rule? (shared with Claude Code): "
 INFORMATION = "More information about the transaction (shared with Claude Code): "
 EXPLANATION = (
     "Why this category? (shared with Claude Code, for the description of the rule): "
@@ -137,12 +154,13 @@ def category_question(candidates: int) -> str:
 
 class FakeAgent:
     """Return the given outputs, one per call, then the default output if any, or raise the given
-    exceptions. Keep the prompts and the files given to the agent."""
+    exceptions. Keep the prompts, the schemas and the files given to the agent."""
 
     def __init__(self, *outputs: Dict, default: Optional[Dict] = None):
         self.outputs = list(outputs)
         self.default = default
         self.prompts: List[str] = []
+        self.schemas: List[Dict] = []
         self.files: List[Dict[str, str]] = []
 
     @property
@@ -150,8 +168,9 @@ class FakeAgent:
         return len(self.prompts)
 
     def run(self, prompt, schema, cwd: Path):
-        assert schema == SCHEMA
+        assert schema in (SCHEMA, RULE_SCHEMA)
         self.prompts.append(prompt)
+        self.schemas.append(schema)
         self.files.append({p.name: p.read_text() for p in cwd.iterdir()})
         if not self.outputs and self.default is not None:
             return self.default
@@ -204,11 +223,8 @@ def read_tx(root: Path, month: str = "2024-11") -> str:
     return (root / month / f"{month}.jdupont-CEP-LVR.csv").read_text()
 
 
-def task(tx_id: int) -> str:
-    return (
-        PROMPT
-        + f"\nThe transaction to categorize: Id {tx_id} of `uncategorized.csv`.\n"
-    )
+def write_tx(root: Path, content: str, month: str = "2024-11") -> None:
+    (root / month / f"{month}.jdupont-CEP-LVR.csv").write_text(content)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -217,20 +233,26 @@ def task(tx_id: int) -> str:
 
 
 def test_categorize(root, capsys):
-    agent = FakeAgent(UPDATE_STREAMPLUS, ADD_PIZZA, ADD_VIR, NONE)
-    user = FakeUser("y", "y", "s")
+    agent = FakeAgent(
+        CAT_STREAMPLUS,
+        CAT_PIZZA,
+        dict(CAT_VIR, type="expense", cat="food/pizza"),
+        CAT_VIR,
+    )
+    # Accepting the categorizations, and saving the rules, with Enter or y
+    user = FakeUser("", "", "y", "y", "")
 
     categorize(load(root), agent=agent, ask=user)
 
-    # Then the agent is asked a change for each transaction that no rule matches, with the context
+    # Then the agent is asked to categorize each transaction that no rule matches, with the
+    # context
     assert agent.prompts == [
         task(1),
         task(2),
         task(3),
         task(3)
-        + "\nYour previous proposal is rejected: add rule '.*VIR.*' (expense, food/restaurant):"
-        " it changes the category of 1 categorized label(s), e.g. 'VIR LIVRET A'. Propose"
-        " another change, or none.\n",
+        + "\nYour previous categorization is rejected: expense, food/pizza: unknown category:"
+        " 'food/pizza'. Propose another categorization, or none.\n",
     ]
     # And only the data similar to each transaction is shared, without the accounts
     no_history = "Label,Type,Category,Transactions,Rule\n"
@@ -266,11 +288,10 @@ def test_categorize(root, capsys):
     }
     assert agent.files[3] == agent.files[2]
 
-    # And the user is asked to review each valid proposal, and what to do without proposal
-    assert user.questions == [QUESTION, QUESTION, FEEDBACK]
+    # And the user reviews each categorization, then its rule, if any
+    assert user.questions == [ACCEPT, SAVE_RULE, ACCEPT, SAVE_RULE, ACCEPT]
 
-    # And the accepted changes are written into the configuration, keeping its formatting: a new
-    # rule gets its reason as description
+    # And the rules are written into the configuration, keeping its formatting
     assert read_config(root) == CONFIG.replace(
         "{download_dir}", str(root.parent / "download")
     ).replace("'.*STREAMPLUS.*'", "'(?i).*STREAMPL.*'").replace(
@@ -281,19 +302,18 @@ expr: '.*SUPERMARCHE.*' }
     cat: food/restaurant
     expr: '.*LA BONNE PIZZA.*'
     desc: |-
-      La Bonne Pizza is a pizzeria, categorized by hand as a restaurant in October:
-      'CB LA BONNE PIZZA FACT 121024'.
+      La Bonne Pizza is a pizzeria, where we eat out.
 """,
     )
 
-    # And the transactions are categorized in the monthly files
+    # And the transactions are categorized in the monthly files, with or without rule
     assert read_tx(root) == (
         HEADER
         + """\
 2024-11-05,CB BIGSTORE*STREAMPL FACT 051124,-12.99,EUR,expense,leisure,streaming
 2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,EUR,expense,food,restaurant
 2024-11-20,CB SUPERMARCHE CENTRAL FACT 201124,-45.5,EUR,expense,food,supermarket
-2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,EUR,,unknown,unknown
+2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,EUR,transfer,,
 """
     )
     assert read_tx(root, "2024-10") == TX_2024_10
@@ -305,17 +325,21 @@ $$$ Categorize $$$
 ---------------
 4 uncategorized transaction(s) (2024-11).
 Categorized 1 transaction(s) with the existing rules.
-For each of the others, Claude Code proposes a change of the auto-complete rules, for you to review.
+For each of the others, Claude Code proposes a category, and a rule for the next transactions \
+of the merchant, for you to review.
 ---------------
 Uncategorized transaction (3 left):
   2024-11-05  jdupont-CEP-LVR  CB BIGSTORE*STREAMPL FACT 051124  -12.99
 Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 1 rule(s))...
-Proposal:
-  Action:      update rule 2
-  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
+Categorization:
   Type:        expense
   Category:    leisure/streaming
   Reason:      Truncated label of Streamplus, see 'CB STREAMPLUS FAMILY FACT 051024'.
+  Categorizes 1 transaction(s):
+    2024-11-05  jdupont-CEP-LVR  CB BIGSTORE*STREAMPL FACT 051124  -12.99
+Rule, for the next transactions:
+  Action:      update rule 2
+  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
   Categorizes 1 transaction(s):
     2024-11-05  jdupont-CEP-LVR  CB BIGSTORE*STREAMPL FACT 051124  -12.99
 Saved: rule 2 updated, 1 transaction(s) categorized.
@@ -323,13 +347,17 @@ Saved: rule 2 updated, 1 transaction(s) categorized.
 Uncategorized transaction (2 left):
   2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
 Asking Claude Code (shared: 1 uncategorized transaction(s), 1 categorized label(s), 0 rule(s))...
-Proposal:
-  Action:      add rule 4
-  Expression:  '.*LA BONNE PIZZA.*'
+Categorization:
   Type:        expense
   Category:    food/restaurant
-  Description: La Bonne Pizza is a pizzeria, categorized by hand as a restaurant in October:
+  Reason:      La Bonne Pizza is a pizzeria, categorized by hand as a restaurant in October:
                'CB LA BONNE PIZZA FACT 121024'.
+  Categorizes 1 transaction(s):
+    2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
+Rule, for the next transactions:
+  Action:      add rule 4
+  Expression:  '.*LA BONNE PIZZA.*'
+  Description: La Bonne Pizza is a pizzeria, where we eat out.
   Categorizes 1 transaction(s):
     2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
 Saved: rule 4 added, 1 transaction(s) categorized.
@@ -337,18 +365,21 @@ Saved: rule 4 added, 1 transaction(s) categorized.
 Uncategorized transaction (1 left):
   2024-11-28  jdupont-CEP-LVR  VIR SEPA JEAN DUPONT, REMBOURSEMENT  25.0
 Asking Claude Code (shared: 1 uncategorized transaction(s), 0 categorized label(s), 0 rule(s))...
-Rejected proposal: add rule '.*VIR.*' (expense, food/restaurant): it changes the category of \
-1 categorized label(s), e.g. 'VIR LIVRET A'.
-Asking Claude Code for another proposal...
-No proposal:
-  Reason:      A transfer between people, without category.
-Skipped.
+Rejected categorization: expense, food/pizza: unknown category: 'food/pizza'.
+Asking Claude Code for another categorization...
+Categorization:
+  Type:        transfer
+  Category:    /
+  Reason:      A refund from Jean Dupont, a transfer between people.
+  Categorizes 1 transaction(s):
+    2024-11-28  jdupont-CEP-LVR  VIR SEPA JEAN DUPONT, REMBOURSEMENT  25.0
+Saved: 1 transaction(s) categorized, without rule.
 ---------------
 Rules added: 1 (rule 4).
 Rules updated: 1 (rule 2).
-Categorized 3 transaction(s):
-- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 3
-Uncategorized transaction(s) left: 1.
+Categorized 4 transaction(s):
+- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 4
+Uncategorized transaction(s) left: 0.
 Run the command 'merge' to update total.csv.
 Finished.
 """
@@ -358,8 +389,8 @@ Finished.
 def test_categorize_is_idempotent(root):
     categorize(
         load(root),
-        agent=FakeAgent(UPDATE_STREAMPLUS, ADD_PIZZA, NONE),
-        ask=FakeUser("y", "y", "s"),
+        agent=FakeAgent(CAT_STREAMPLUS, CAT_PIZZA, NONE),
+        ask=FakeUser("y", "y", "y", "y", "s"),
     )
     config, tx = read_config(root), read_tx(root)
 
@@ -373,33 +404,41 @@ def test_categorize_is_idempotent(root):
     assert read_tx(root) == tx
 
 
-def test_categorize_answer_no_skips_the_transactions_of_the_proposal(root, capsys):
-    # Given two transactions of the same merchant
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(
-        HEADER
-        + """\
+# Uncategorized transactions of November, replacing those of the fixture: two of the same merchant,
+# with different labels, or only one
+PIZZAS = (
+    HEADER
+    + """\
 2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,EUR,expense,unknown,unknown
 2024-11-21,CB LA BONNE PIZZA FACT 211124,-19.0,EUR,expense,unknown,unknown
-2024-11-28,"VIR SEPA JEAN DUPONT, REMBOURSEMENT",25.0,EUR,,unknown,unknown
 """
-    )
-    config, tx = read_config(root), read_tx(root)
-    agent = FakeAgent(ADD_PIZZA, NONE)
+)
+PIZZA_ONLY = (
+    HEADER
+    + "2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,EUR,expense,unknown,unknown\n"
+)
 
-    # When refusing the rule categorizing both
-    categorize(load(root), agent=agent, ask=FakeUser("n", "s"))
 
-    # Then the second one is not proposed again, and nothing changes
-    assert agent.prompts == [task(1), task(3)]
+def test_categorize_without_saving_the_rule(root, capsys):
+    # Given two transactions of the same merchant, with different labels
+    write_tx(root, PIZZAS)
+    config = read_config(root)
+    agent = FakeAgent(CAT_PIZZA, CAT_PIZZA)
+
+    # When accepting the categorizations, but not the rule
+    categorize(load(root), agent=agent, ask=FakeUser("y", "n", "y", "n"))
+
+    # Then each transaction is categorized without rule: the second one is reviewed too
+    assert agent.prompts == [task(1), task(2)]
     assert read_config(root) == config
-    assert read_tx(root) == tx
+    assert read_tx(root) == PIZZAS.replace("unknown,unknown", "food,restaurant")
     out = capsys.readouterr().out
     assert (
         """\
   Categorizes 2 transaction(s):
     2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
     2024-11-21  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 211124  -19.0
-Skipped.
+Saved: 1 transaction(s) categorized, without rule.
 ---------------
 Uncategorized transaction (1 left):
 """
@@ -410,28 +449,79 @@ Uncategorized transaction (1 left):
 ---------------
 Rules added: 0.
 Rules updated: 0.
-Categorized 0 transaction(s):
-Uncategorized transaction(s) left: 3.
+Categorized 2 transaction(s):
+- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 2
+Uncategorized transaction(s) left: 0.
+Run the command 'merge' to update total.csv.
 Finished.
+""".replace(
+            "{root}", str(root)
+        )
+    )
+
+
+def test_categorize_the_transactions_of_the_label(root, capsys):
+    # Given two transactions of the same label, with characters special in a regular expression
+    content = (
+        HEADER
+        + """\
+2024-11-05,"VIR SEPA JEAN DUPONT, REMBT (DINER)",25.0,EUR,,unknown,unknown
+2024-11-28,"VIR SEPA JEAN DUPONT, REMBT (DINER)",12.0,EUR,,unknown,unknown
 """
     )
+    write_tx(root, content)
+    agent = FakeAgent(CAT_VIR)
+
+    categorize(load(root), agent=agent, ask=FakeUser("y"))
+
+    # Then they are categorized together, without rule
+    assert agent.calls == 1
+    assert read_tx(root) == content.replace(",,unknown,unknown", ",transfer,,")
+    assert (
+        """\
+  Categorizes 2 transaction(s):
+    2024-11-05  jdupont-CEP-LVR  VIR SEPA JEAN DUPONT, REMBT (DINER)  25.0
+    2024-11-28  jdupont-CEP-LVR  VIR SEPA JEAN DUPONT, REMBT (DINER)  12.0
+Saved: 2 transaction(s) categorized, without rule.
+"""
+        in capsys.readouterr().out
+    )
+
+
+def test_categorize_skip(root, capsys):
+    config, tx = read_config(root), read_tx(root)
+    agent = FakeAgent(CAT_STREAMPLUS, CAT_PIZZA, NONE)
+
+    categorize(load(root), agent=agent, ask=FakeUser("s", "skip", "s"))
+
+    # Then nothing changes, but the transaction categorized by the existing rules
+    assert agent.calls == 3
+    assert read_config(root) == config
+    assert read_tx(root) == tx.replace(
+        "-45.5,EUR,expense,unknown,unknown", "-45.5,EUR,expense,food,supermarket"
+    )
+    # And there is no command to continue: running it again reviews the same transactions
+    out = capsys.readouterr().out
+    assert out.count("Skipped.\n") == 3
+    assert "Uncategorized transaction(s) left: 3.\nRun the command" in out
+    assert "To continue" not in out
 
 
 @pytest.mark.parametrize(
     "answers, questions",
     [
-        (["y", "q"], 2),
-        (["y"], 2),  # the end of the input
-        (["y", "", "maybe", "Q"], 4),  # an invalid answer is asked again
+        (["y", "y", "q"], 3),
+        (["y", "y"], 3),  # the end of the input
+        (["y", "y", "maybe", "Q"], 4),  # an invalid answer is asked again
     ],
 )
 def test_categorize_quit(root, capsys, answers, questions):
-    agent = FakeAgent(UPDATE_STREAMPLUS, ADD_PIZZA)
+    agent = FakeAgent(CAT_STREAMPLUS, CAT_PIZZA)
     user = FakeUser(*answers)
 
     categorize(load(root), agent=agent, ask=user)
 
-    # Then the changes accepted before are kept
+    # Then the transactions categorized before are kept
     assert agent.calls == 2
     assert len(user.questions) == questions
     assert "'(?i).*STREAMPL.*'" in read_config(root)
@@ -460,12 +550,29 @@ Finished.
     )
 
 
+def test_categorize_end_of_input_for_the_rule(root, capsys):
+    write_tx(root, PIZZAS)
+
+    categorize(load(root), agent=FakeAgent(CAT_PIZZA, CAT_PIZZA), ask=FakeUser("y"))
+
+    # Then the rule is not saved, but the transaction is categorized, before stopping
+    assert "PIZZA" not in read_config(root)
+    assert read_tx(root) == PIZZAS.replace(
+        "-21.5,EUR,expense,unknown,unknown", "-21.5,EUR,expense,food,restaurant"
+    )
+    assert "Uncategorized transaction(s) left: 1.\nNot reviewed: 1" in (
+        capsys.readouterr().out
+    )
+
+
 def test_categorize_interrupted(root, capsys):
     # Given uncategorized transactions in two months
     (root / "2024-12").mkdir()
-    (root / "2024-12" / "2024-12.jdupont-CEP-LVR.csv").write_text(
+    write_tx(
+        root,
         HEADER
-        + "2024-12-02,CB LIBRAIRIE FACT 021224,-12.0,EUR,expense,unknown,unknown\n"
+        + "2024-12-02,CB LIBRAIRIE FACT 021224,-12.0,EUR,expense,unknown,unknown\n",
+        "2024-12",
     )
 
     # When interrupting the review, e.g. with Ctrl+C
@@ -496,13 +603,14 @@ Finished.
 
 def test_categorize_agent_failure(root, capsys):
     agent = FakeAgent(
-        UPDATE_STREAMPLUS, AgentError("Claude Code failed (exit code 1): Limit")
+        CAT_STREAMPLUS, AgentError("Claude Code failed (exit code 1): Limit")
     )
 
     with pytest.raises(AgentError):
-        categorize(load(root), agent=agent, ask=FakeUser("y"))
+        categorize(load(root), agent=agent, ask=FakeUser("y", "y"))
 
-    # Then the accepted change is kept, and the statistics are printed, with how to continue
+    # Then the accepted categorization is kept, and the statistics are printed, with how to
+    # continue
     assert "'(?i).*STREAMPL.*'" in read_config(root)
     assert capsys.readouterr().out.endswith(
         f"""\
@@ -522,23 +630,269 @@ Run the command 'merge' to update total.csv.
     )
 
 
-def test_categorize_completed_without_hint(root, capsys):
-    # Given a review going to the end, the user refusing the proposals
-    agent = FakeAgent(UPDATE_STREAMPLUS, ADD_PIZZA, NONE)
+# ---------------------------------------------------------------------------------------------
+# Review of a rule
+# ---------------------------------------------------------------------------------------------
 
-    categorize(load(root), agent=agent, ask=FakeUser("n", "n", "s"))
 
-    # Then there is no command to continue: running it again proposes the same changes
+def test_categorize_update_the_rule(root, capsys):
+    write_tx(root, PIZZAS)
+    # Given a rule that the user wants more specific
+    first = dict(
+        CAT_PIZZA, rule={"action": "add", "expr": ".*PIZZA.*", "desc": "Pizzas."}
+    )
+    second = {
+        "action": "add",
+        "expr": ".*LA BONNE PIZZA.*",
+        "desc": "La Bonne Pizza is a pizzeria, where we eat out.",
+        "reason": "Only the name of the pizzeria.",
+    }
+    agent = FakeAgent(first, second)
+    user = FakeUser("y", "u", "  only  La Bonne Pizza ", "")
+
+    categorize(load(root), agent=agent, ask=user)
+
+    # Then the agent is asked to update the rule, with the instruction of the user
+    assert user.questions == [ACCEPT, SAVE_RULE, UPDATE, SAVE_RULE]
+    assert agent.schemas == [SCHEMA, RULE_SCHEMA]
+    assert agent.prompts[1] == (
+        task(1)
+        + "\nThe transaction is categorized: expense, food/restaurant. Your rule: add rule"
+        " '.*PIZZA.*' (expense, food/restaurant), with the description: \"Pizzas.\".\n"
+        'The user asks to update it: "only La Bonne Pizza"\n' + RULE_TASK + "\n"
+    )
+    assert agent.files[1] == agent.files[0]
+    # And the updated rule is saved
+    assert """\
+  - type: expense
+    cat: food/restaurant
+    expr: '.*LA BONNE PIZZA.*'
+    desc: |-
+      La Bonne Pizza is a pizzeria, where we eat out.
+""" in read_config(
+        root
+    )
+    assert read_tx(root) == PIZZAS.replace("unknown,unknown", "food,restaurant")
+    assert (
+        """\
+  Expression:  '.*PIZZA.*'
+  Description: Pizzas.
+  Categorizes 2 transaction(s):
+    2024-11-14  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 141124  -21.5
+    2024-11-21  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 211124  -19.0
+Asking Claude Code to update the rule...
+Rule, for the next transactions:
+  Action:      add rule 4
+  Expression:  '.*LA BONNE PIZZA.*'
+  Description: La Bonne Pizza is a pizzeria, where we eat out.
+"""
+        in capsys.readouterr().out
+    )
+
+
+def test_categorize_update_the_rule_until_satisfied(root):
+    write_tx(root, PIZZAS)
+    rules = [
+        {"action": "add", "expr": f".*{expr}.*", "desc": "Pizza.", "reason": "Updated."}
+        for expr in ["BONNE PIZZA", "LA BONNE PIZZA"]
+    ]
+    agent = FakeAgent(CAT_PIZZA, *rules)
+    user = FakeUser("y", "u", "shorter", "u", "", "u", "longer", "y")
+
+    categorize(load(root), agent=agent, ask=user)
+
+    # Then the rule is updated twice, the empty instruction being asked again
+    assert user.questions == [ACCEPT] + [SAVE_RULE, UPDATE] * 3 + [SAVE_RULE]
+    assert agent.schemas == [SCHEMA, RULE_SCHEMA, RULE_SCHEMA]
+    assert 'The user asks to update it: "longer"' in agent.prompts[2]
+    assert "Your rule: add rule '.*BONNE PIZZA.*'" in agent.prompts[2]
+    assert "expr: '.*LA BONNE PIZZA.*'" in read_config(root)
+
+
+def test_categorize_update_to_no_rule(root, capsys):
+    write_tx(root, PIZZA_ONLY)
+    agent = FakeAgent(CAT_PIZZA, {"action": "none", "reason": "No rule wanted."})
+
+    categorize(load(root), agent=agent, ask=FakeUser("y", "u", "no rule"))
+
+    # Then the transaction is categorized without rule
+    assert "PIZZA" not in read_config(root)
     out = capsys.readouterr().out
-    assert "Uncategorized transaction(s) left: 3.\nRun the command" in out
-    assert "To continue" not in out
+    assert (
+        "No rule:\n"
+        "  Reason:      No rule wanted.\n"
+        "Saved: 1 transaction(s) categorized, without rule.\n"
+    ) in out
 
 
-# The only uncategorized transaction of November, for the tests of the feedback of the user
-PIZZA_ONLY = (
-    HEADER
-    + "2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,EUR,expense,unknown,unknown\n"
+@pytest.mark.parametrize(
+    "rule, error",
+    [
+        (
+            {"action": "add", "expr": ".*FACT.*"},
+            "add rule '.*FACT.*' (expense, food/restaurant): the expression matches any"
+            " label",
+        ),
+        (
+            {"action": "add", "expr": ".*TRATTORIA.*"},
+            "add rule '.*TRATTORIA.*' (expense, food/restaurant): it does not match the"
+            " transaction",
+        ),
+        (
+            {"action": "update", "rule": 3, "expr": ".*(SUPERMARCHE|NAPOLI).*"},
+            "update rule 3, '.*(SUPERMARCHE|NAPOLI).*': it gives expense,"
+            " food/supermarket, instead of expense, food/restaurant",
+        ),
+    ],
 )
+def test_categorize_rule_rejected(root, capsys, rule, error):
+    write_tx(
+        root,
+        HEADER
+        + """\
+2024-11-14,CB PIZZERIA NAPOLI FACT 141124,-21.5,EUR,expense,unknown,unknown
+2024-11-15,CB TRATTORIA ROMA FACT 151124,-15.0,EUR,expense,unknown,unknown
+""",
+    )
+    categorization = dict(
+        CAT_PIZZA, reason="Pizzeria  Napoli is a\tpizzeria.", rule=rule
+    )
+    valid = {"action": "add", "expr": ".*PIZZERIA NAPOLI.*", "reason": "Fixed."}
+    agent = FakeAgent(categorization, valid, default=NONE)
+
+    categorize(load(root), agent=agent, ask=FakeUser("y", "y", "s"))
+
+    # Then the agent is asked to change the rejected rule, at once
+    assert agent.schemas == [SCHEMA, RULE_SCHEMA, SCHEMA]
+    assert f"\nIt is rejected: {error.split(': ', 1)[1]}.\n" in agent.prompts[1]
+    assert f"Rejected rule: {error}.\nAsking Claude Code to update the rule...\n" in (
+        capsys.readouterr().out
+    )
+    # And the new rule gets the reason of the categorization as default description
+    assert yaml.safe_load(read_config(root))["auto-complete"][3] == {
+        "expr": ".*PIZZERIA NAPOLI.*",
+        "type": "expense",
+        "cat": "food/restaurant",
+        "desc": "Pizzeria  Napoli is a pizzeria.",
+    }
+
+
+def test_categorize_keeps_the_categorization_without_rule(root, capsys):
+    # Given a caterer and a pizzeria of the same name
+    write_tx(
+        root,
+        HEADER
+        + """\
+2024-11-14,CB TRAITEUR NAPOLI FACT 141124,-30.0,EUR,expense,unknown,unknown
+2024-11-15,CB PIZZERIA NAPOLI FACT 151124,-21.5,EUR,expense,unknown,unknown
+""",
+    )
+    caterer = dict(CAT_VIR, type="expense", cat="food/supermarket", reason="A caterer.")
+    pizzeria = dict(
+        CAT_PIZZA,
+        reason="A pizzeria.",
+        rule={"action": "add", "expr": ".*NAPOLI.*"},
+    )
+    specific = {"action": "add", "expr": ".*PIZZERIA NAPOLI.*", "reason": "Fixed."}
+    agent = FakeAgent(caterer, pizzeria, specific)
+
+    # When categorizing the caterer without rule, then the pizzeria with a rule
+    categorize(load(root), agent=agent, ask=FakeUser("y", "y", "y"))
+
+    # Then the rule cannot change the category of the caterer
+    assert (
+        "Rejected rule: add rule '.*NAPOLI.*' (expense, food/restaurant): it changes the"
+        " category of 1 categorized label(s), e.g. 'CB TRAITEUR NAPOLI FACT 141124'.\n"
+    ) in capsys.readouterr().out
+    assert "expr: '.*PIZZERIA NAPOLI.*'" in read_config(root)
+    assert read_tx(root) == (
+        HEADER
+        + """\
+2024-11-14,CB TRAITEUR NAPOLI FACT 141124,-30.0,EUR,expense,food,supermarket
+2024-11-15,CB PIZZERIA NAPOLI FACT 151124,-21.5,EUR,expense,food,restaurant
+"""
+    )
+
+
+def test_categorize_rule_rejected_twice(root, capsys):
+    write_tx(root, PIZZA_ONLY)
+    invalid = {"action": "add", "expr": ".*FACT.*", "reason": "Generic."}
+    agent = FakeAgent(dict(CAT_PIZZA, rule=invalid), invalid)
+
+    categorize(load(root), agent=agent, ask=FakeUser("y"))
+
+    # Then the transaction is categorized without rule
+    assert agent.calls == 2
+    assert "FACT" not in read_config(root)
+    assert (
+        "Rejected rule: add rule '.*FACT.*' (expense, food/restaurant): the expression matches"
+        " any label.\n"
+        "No valid rule.\n"
+        "Saved: 1 transaction(s) categorized, without rule.\n"
+    ) in capsys.readouterr().out
+
+
+def test_categorize_update_with_description(root, capsys):
+    rule = dict(
+        CAT_STREAMPLUS["rule"], desc="Streamplus: music and videos, any spelling."
+    )
+    agent = FakeAgent(dict(CAT_STREAMPLUS, rule=rule), default=NONE)
+
+    categorize(load(root), agent=agent, ask=FakeUser("y", "y", "s", "s"))
+
+    # Then the rule is written in block style, with its comment, to have a description
+    assert """\
+  # Subscriptions
+  - type: expense  # music and videos
+    cat: leisure/streaming
+    expr: '(?i).*STREAMPL.*'
+    desc: |-
+      Streamplus: music and videos, any spelling.
+  - { type: expense, cat: food/supermarket, expr: '.*SUPERMARCHE.*' }
+""" in read_config(
+        root
+    )
+    assert (
+        load(root).autocomplete[1].desc == "Streamplus: music and videos, any spelling."
+    )
+    assert (
+        """\
+  Action:      update rule 2
+  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
+  Description: Streamplus: music and videos, any spelling.
+  Categorizes 1 transaction(s):"""
+        in capsys.readouterr().out
+    )
+
+
+def test_categorize_lists_ten_transactions_at_most(root, capsys):
+    write_tx(
+        root,
+        HEADER
+        + "".join(
+            f"2024-11-{d:02},CB LA BONNE PIZZA FACT {d:02}1124,-10.0,EUR,expense,unknown,unknown\n"
+            for d in range(1, 13)
+        ),
+    )
+
+    categorize(load(root), agent=FakeAgent(CAT_PIZZA), ask=FakeUser("y", "y"))
+
+    out = capsys.readouterr().out
+    assert (
+        "  Categorizes 12 transaction(s):\n"
+        "    2024-11-01  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 011124  -10.0\n"
+    ) in out
+    assert (
+        "    2024-11-10  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 101124  -10.0\n"
+        "    ... and 2 more.\n"
+        "Saved: rule 4 added, 12 transaction(s) categorized.\n"
+    ) in out
+
+
+# ---------------------------------------------------------------------------------------------
+# Feedback of the user on a categorization
+# ---------------------------------------------------------------------------------------------
+
 # The agent cannot choose between two categories, and gives invalid ones too
 NONE_PIZZA = {
     "action": "none",
@@ -553,16 +907,17 @@ NONE_PIZZA = {
 
 
 def test_categorize_choose_the_category(root, capsys):
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(PIZZA_ONLY)
-    agent = FakeAgent(NONE_PIZZA, ADD_PIZZA)
+    write_tx(root, PIZZA_ONLY)
+    agent = FakeAgent(NONE_PIZZA, CAT_PIZZA)
     user = FakeUser("c", "1", "We eat  there\twith the family.", "y")
 
     categorize(load(root), agent=agent, ask=user)
 
     # Then the user chooses among the valid categories proposed, and explains why
-    assert user.questions == [FEEDBACK, category_question(2), EXPLANATION, QUESTION]
-    # And the agent is asked a change again, with the category and the explanation, to write the
-    # description of the rule
+    # And the categorization giving this category is not asked again, only its rule
+    assert user.questions == [FEEDBACK, category_question(2), EXPLANATION, SAVE_RULE]
+    # And the agent is asked a categorization again, with the category and the explanation, to
+    # write the description of the rule
     assert agent.prompts == [
         task(1),
         task(1)
@@ -585,27 +940,47 @@ Categories proposed by Claude Code:
   2. food/supermarket
 Asking Claude Code again, with your answer (shared: 1 uncategorized transaction(s), 1 \
 categorized label(s), 0 rule(s))...
-Proposal:
-  Action:      add rule 4
+Categorization:
+  Type:        expense
 """
         in out
     )
 
 
+def test_categorize_choose_another_category(root):
+    write_tx(root, PIZZA_ONLY)
+    # Given a categorization without rule: the merchant is categorized by hand as a restaurant
+    # in October, and a rule would change it
+    supermarket = dict(CAT_VIR, type="expense", cat="food/supermarket")
+    agent = FakeAgent(CAT_PIZZA, supermarket)
+    user = FakeUser("c", "food/supermarket", "Take-away.")
+
+    categorize(load(root), agent=agent, ask=user)
+
+    # Then the agent gets its previous categorization, and the choice of the user
+    assert user.questions == [ACCEPT, category_question(0), EXPLANATION]
+    assert agent.prompts[1] == (
+        task(1)
+        + "\nYour previous categorization: expense, food/restaurant, because: "
+        + CAT_PIZZA["reason"]
+        + '\nThe user chooses the category food/supermarket, because: "Take-away."\n'
+        + CHOSEN_CATEGORY
+        + "\n"
+    )
+    assert read_tx(root) == PIZZA_ONLY.replace("unknown,unknown", "food,supermarket")
+
+
 def test_categorize_choose_the_category_by_its_name(root, capsys):
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(PIZZA_ONLY)
+    write_tx(root, PIZZA_ONLY)
     config = read_config(root)
     # Given an agent proposing another category than the one chosen, twice
-    agent = FakeAgent(NONE, ADD_PIZZA, ADD_PIZZA, NONE)
+    agent = FakeAgent(NONE, CAT_PIZZA, CAT_PIZZA, NONE)
     user = FakeUser("c", "food/supermarket", "", "i", "Take-away only.", "q")
 
     categorize(load(root), agent=agent, ask=user)
 
-    # Then the proposals are rejected
-    rejected = (
-        "add rule '.*LA BONNE PIZZA.*' (expense, food/restaurant): its category is not"
-        " food/supermarket, chosen by the user"
-    )
+    # Then the categorizations are rejected
+    rejected = "expense, food/restaurant: its category is not food/supermarket, chosen by the user"
     chosen = (
         "The user chooses the category food/supermarket.\n" + CHOSEN_CATEGORY + "\n"
     )
@@ -618,10 +993,10 @@ def test_categorize_choose_the_category_by_its_name(root, capsys):
         task(1)
         + previous
         + chosen
-        + f"\nYour previous proposal is rejected: {rejected}. Propose another change, or"
-        " none.\n",
+        + f"\nYour previous categorization is rejected: {rejected}. Propose another"
+        " categorization, or none.\n",
         # And the user can then give more information, the category still chosen
-        task(1) + f"\nYour previous proposal is rejected: {rejected}.\n"
+        task(1) + f"\nYour previous categorization is rejected: {rejected}.\n"
         'The user gives more information about the transaction: "Take-away only."\n'
         + chosen,
     ]
@@ -636,32 +1011,34 @@ def test_categorize_choose_the_category_by_its_name(root, capsys):
     assert read_config(root) == config
     assert read_tx(root) == PIZZA_ONLY
     out = capsys.readouterr().out
-    assert f"Rejected proposal: {rejected}.\nAsking Claude Code for another" in out
-    assert f"Rejected proposal: {rejected}.\nNo valid proposal.\n" in out
+    assert (
+        f"Rejected categorization: {rejected}.\nAsking Claude Code for another" in out
+    )
+    assert f"Rejected categorization: {rejected}.\nNo valid categorization.\n" in out
     assert "Not reviewed: 1 transaction(s)." in out
 
 
 def test_categorize_give_more_information(root):
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(PIZZA_ONLY)
-    agent = FakeAgent(NONE, ADD_PIZZA)
-    user = FakeUser("i", " A  pizzeria\tin Lyon. ", "y")
+    write_tx(root, PIZZA_ONLY)
+    agent = FakeAgent(NONE, CAT_PIZZA)
+    user = FakeUser("i", " A  pizzeria\tin Lyon. ", "y", "y")
 
     categorize(load(root), agent=agent, ask=user)
 
-    assert user.questions == [FEEDBACK, INFORMATION, QUESTION]
+    assert user.questions == [FEEDBACK, INFORMATION, ACCEPT, SAVE_RULE]
     assert agent.prompts[1] == (
         task(1)
         + "\nYour previous answer is no proposal, because: "
         + NONE["reason"]
         + "\nThe user gives more information about the transaction: "
         '"A pizzeria in Lyon."\n'
-        "Propose a change with this information, or none.\n"
+        "Categorize the transaction with this information, or return none.\n"
     )
     assert read_tx(root) == PIZZA_ONLY.replace("unknown,unknown", "food,restaurant")
 
 
 def test_categorize_feedback_asked_again(root, capsys):
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(PIZZA_ONLY)
+    write_tx(root, PIZZA_ONLY)
     agent = FakeAgent(NONE_PIZZA)
     user = FakeUser(
         "maybe",  # invalid: asked again
@@ -699,45 +1076,13 @@ Skipped.
 @pytest.mark.parametrize("answers", [["q"], [], ["c"], ["i"]])
 def test_categorize_feedback_quit(root, capsys, answers):
     # When quitting, or at the end of the input
-    agent = FakeAgent(UPDATE_STREAMPLUS, NONE)
+    agent = FakeAgent(CAT_STREAMPLUS, NONE)
 
-    categorize(load(root), agent=agent, ask=FakeUser("y", *answers))
+    categorize(load(root), agent=agent, ask=FakeUser("y", "y", *answers))
 
     # Then the review stops
     assert agent.calls == 2
     assert "Stopped.\n" in capsys.readouterr().out
-
-
-def test_categorize_update_with_description(root, capsys):
-    agent = FakeAgent(
-        dict(UPDATE_STREAMPLUS, desc="Streamplus: music and videos, any spelling."),
-        default=NONE,
-    )
-
-    categorize(load(root), agent=agent, ask=FakeUser("y", "s", "s"))
-
-    # Then the rule is written in block style, with its comment, to have a description
-    assert """\
-  # Subscriptions
-  - type: expense  # music and videos
-    cat: leisure/streaming
-    expr: '(?i).*STREAMPL.*'
-    desc: |-
-      Streamplus: music and videos, any spelling.
-  - { type: expense, cat: food/supermarket, expr: '.*SUPERMARCHE.*' }
-""" in read_config(
-        root
-    )
-    assert (
-        load(root).autocomplete[1].desc == "Streamplus: music and videos, any spelling."
-    )
-    assert (
-        """\
-  Category:    leisure/streaming
-  Description: Streamplus: music and videos, any spelling.
-  Reason:      Truncated label of Streamplus"""
-        in capsys.readouterr().out
-    )
 
 
 def test_categorize_month_without_uncategorized_transactions(root, capsys):
@@ -753,9 +1098,10 @@ def test_categorize_month_without_uncategorized_transactions(root, capsys):
 
 def test_categorize_with_existing_rules_only(root, capsys):
     # Given uncategorized transactions that the rules match, e.g. after adding a rule by hand
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(
+    write_tx(
+        root,
         HEADER
-        + "2024-11-20,CB SUPERMARCHE CENTRAL FACT 201124,-45.5,EUR,expense,unknown,unknown\n"
+        + "2024-11-20,CB SUPERMARCHE CENTRAL FACT 201124,-45.5,EUR,expense,unknown,unknown\n",
     )
     agent = FakeAgent()
 
@@ -791,9 +1137,10 @@ def test_categorize_with_details_of_downloads(root, capsys):
         Path(__file__).parent / "download" / "12345678_01112024_30112024.csv",
         root.parent / "download",
     )
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(
+    write_tx(
+        root,
         HEADER
-        + "2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,unknown,unknown\n"
+        + "2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,unknown,unknown\n",
     )
     agent = FakeAgent(NONE)
 
@@ -825,29 +1172,6 @@ def test_download_details(cfg):
         " Informations complementaires: Salaire Novembre-; Type operation: Virement recu;"
         " Categorie: Revenus et rentrees d'argent; Sous categorie: Salaires"
     )
-
-
-def test_categorize_lists_ten_transactions_at_most(root, capsys):
-    (root / "2024-11" / "2024-11.jdupont-CEP-LVR.csv").write_text(
-        HEADER
-        + "".join(
-            f"2024-11-{d:02},CB LA BONNE PIZZA FACT {d:02}1124,-10.0,EUR,expense,unknown,unknown\n"
-            for d in range(1, 13)
-        )
-    )
-
-    categorize(load(root), agent=FakeAgent(ADD_PIZZA), ask=FakeUser("y"))
-
-    out = capsys.readouterr().out
-    assert (
-        "  Categorizes 12 transaction(s):\n"
-        "    2024-11-01  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 011124  -10.0\n"
-    ) in out
-    assert (
-        "    2024-11-10  jdupont-CEP-LVR  CB LA BONNE PIZZA FACT 101124  -10.0\n"
-        "    ... and 2 more.\n"
-        "Saved: rule 4 added, 12 transaction(s) categorized.\n"
-    ) in out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1311,21 +1635,121 @@ def test_check_labels_categorized_by_an_applied_change(checker):
     assert change.error == "it categorizes no uncategorized transaction"
 
 
-def test_load_change():
+def test_check_after_categorizing_by_hand(checker):
     change = RuleChange.load(
+        {
+            "action": "add",
+            "expr": ".*CAFE DES ARTS.*",
+            "type": "expense",
+            "cat": "food/cafe",
+        }
+    )
+    assert checker.check(change) == ["CB CAFE DES ARTS FACT 011124"]
+
+    # When categorizing the transaction by hand, without rule
+    checker.categorize(
+        "CB CAFE DES ARTS FACT 011124", ("expense", "food", "restaurant")
+    )
+
+    # Then a rule must keep its category
+    checker.check(change)
+    assert change.error == (
+        "it changes the category of 1 categorized label(s), e.g. 'CB CAFE DES ARTS FACT"
+        " 011124'"
+    )
+    change = RuleChange.load(dict(change.__dict__, cat="food/restaurant"))
+    checker.check(change)
+    assert change.error == "it categorizes no uncategorized transaction"
+
+
+def test_check_categorization():
+    categories = {"food/restaurant"}
+    assert check_outcome("expense", "food/restaurant", categories) == ""
+    assert check_outcome("transfer", "/", categories) == ""
+    assert check_outcome("expense", "/", categories) == "an expense requires a category"
+    assert check_outcome("gift", "/", categories) == "unknown type: 'gift'"
+    assert check_outcome("expense", "food", categories) == (
+        "invalid category: 'food', expected format: main/sub"
+    )
+    assert check_outcome("expense", None, categories) == (
+        "invalid category: None, expected format: main/sub"
+    )
+    assert check_outcome("expense", "food/cafe", categories) == (
+        "unknown category: 'food/cafe'"
+    )
+
+
+def test_format_rule_replacing_a_description():
+    change = RuleChange(
+        action="update",
+        expr="(?i).*STREAMPL.*",
+        rule=2,
+        new_desc="Streamplus, any spelling.",
+        old_expr=".*STREAMPLUS.*",
+        old_desc="Streamplus.",
+    )
+
+    assert format_rule(change, pd.DataFrame(columns=["Date", "Label", "Amount"])) == (
+        """\
+Rule, for the next transactions:
+  Action:      update rule 2
+  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
+  Description: Streamplus, any spelling.
+  Replaces:    Streamplus.
+  Categorizes 0 transaction(s):"""
+    )
+
+
+def test_load_categorization():
+    categorization = Categorization.load(
         {
             "action": "none",
             "reason": "Unsure.",
             "candidates": ["food/restaurant", 3, None, "food/cafe"],
         }
     )
-    assert change.candidates == ["food/restaurant", "food/cafe"]
-    assert change.desc == ""
+    assert categorization.candidates == ["food/restaurant", "food/cafe"]
+    assert categorization.rule is None
     # Invalid candidates are ignored
-    assert (
-        RuleChange.load({"action": "none", "candidates": "food/cafe"}).candidates == []
+    assert Categorization.load({"action": "none", "candidates": "food/cafe"}) == (
+        Categorization(action="none")
     )
-    assert RuleChange.load({"action": "none"}).candidates == []
+    assert Categorization.load({"action": "none"}).candidates == []
+    # An invalid rule is ignored
+    assert Categorization.load({"action": "categorize", "rule": "X"}).rule is None
+
+
+def test_load_rule_of_categorization():
+    categorization = Categorization.load(
+        {
+            "action": "categorize",
+            "type": "expense",
+            "cat": "food/restaurant",
+            "reason": "A\tpizzeria.",
+            "rule": {"action": "add", "expr": ".*PIZZA.*", "type": "income"},
+        }
+    )
+
+    # Then a new rule gets the type and the category of the categorization, and its reason as
+    # description
+    rule = categorization.rule
+    assert (rule.action, rule.expr, rule.type, rule.cat) == (
+        "add",
+        ".*PIZZA.*",
+        "expense",
+        "food/restaurant",
+    )
+    assert rule.desc == "A pizzeria."
+    assert categorization.rule_change({"action": "add", "desc": "Pizzas."}).desc == (
+        "Pizzas."
+    )
+    assert categorization.outcome == ("expense", "food", "restaurant")
+    assert categorization.summary() == "expense, food/restaurant"
+
+
+def test_load_change():
+    assert RuleChange.load({"action": "add", "reason": "Pizzas."}).desc == "Pizzas."
+    assert RuleChange.load({"action": "none", "reason": "Unsure."}).desc == ""
     # The description of an update
     change = RuleChange.load(
         {"action": "update", "rule": 1, "expr": "X", "desc": " A\tB "}
@@ -1817,8 +2241,8 @@ def agent(monkeypatch, tmp_path):
 
 def test_main_categorize(root, agent, monkeypatch, capsys):
     configure_claude(root, agent.claude)
-    agent.outputs = [UPDATE_STREAMPLUS]
-    user = FakeUser("y", "s", "s")
+    agent.outputs = [CAT_STREAMPLUS]
+    user = FakeUser("", "", "s", "s")
     monkeypatch.setattr("builtins.input", user)
     argv = ["--finance-root", str(root), "categorize", "-m", "2024-11"]
     monkeypatch.setattr(sys, "argv", ["finance-toolkit"] + argv)
@@ -1827,7 +2251,7 @@ def test_main_categorize(root, agent, monkeypatch, capsys):
 
     assert agent.commands == [str(agent.claude)]
     assert agent.calls == 3
-    assert user.questions == [QUESTION, FEEDBACK, FEEDBACK]
+    assert user.questions == [ACCEPT, SAVE_RULE, FEEDBACK, FEEDBACK]
     assert "'(?i).*STREAMPL.*'" in read_config(root)
     assert "Categorized 2 transaction(s):" in capsys.readouterr().out
 
@@ -1877,7 +2301,7 @@ def download(root):
     return root
 
 
-MOVE_QUESTION = "Categorize them now with Claude Code, reviewing each change? [y/N]: "
+MOVE_QUESTION = "Categorize them now with Claude Code, reviewing each one? [y/N]: "
 
 
 @pytest.mark.parametrize("answer", ["y", "yes"])

@@ -1,19 +1,20 @@
-"""Categorize the uncategorized transactions by improving the auto-complete rules with a coding
-agent, one transaction at a time, see docs/categorize.md.
+"""Categorize the uncategorized transactions with a coding agent, one at a time, and persist the
+categories of the recurring merchants into the auto-complete rules, see docs/categorize.md.
 
 1. Collect the uncategorized transactions (category "unknown/unknown") of the monthly files, and
    categorize those that the existing rules match.
-2. For each other transaction, ask the agent to propose one change of the rules: a new expression
-   for a rule, or a new rule. The agent gets the transactions already categorized, the rules, and
-   the details given by the banks in the downloaded files.
-3. Check the change against all the transactions, and reject it if it changes the category of a
-   categorized transaction, or categorizes no uncategorized transaction. The agent can then
-   propose another change.
-4. Show the change, and the transactions that it categorizes, to the user, who accepts it or not.
-   Without a valid proposal, the user can choose the category, or give more information about the
-   transaction: the agent then proposes a change again.
-5. Write an accepted change into the configuration file at once, keeping its formatting and
-   comments, and categorize the transactions in the monthly files.
+2. For each other transaction, ask the agent its type and its category, and, if its merchant is
+   clearly identified and likely to recur, a rule giving them to the next transactions: a new
+   expression for a rule, or a new rule. The agent gets the data similar to the transaction: the
+   transactions already categorized, the rules, and the details given by the banks.
+3. The user accepts the categorization, chooses another category, or gives more information
+   about the transaction: the agent then proposes a categorization again.
+4. Check the rule against all the transactions, and reject it if it changes the category of a
+   categorized transaction, or does not give the accepted category to the transaction. The user
+   saves the rule, updates it with an instruction for the agent, or categorizes the transaction
+   without rule.
+5. Categorize the transactions of the label in the monthly files at once, and those that the rule
+   matches; write the rule into the configuration file, keeping its formatting and comments.
 """
 
 import csv
@@ -163,20 +164,19 @@ def description(reason: str, width: int = TEXT_WIDTH) -> str:
 @dataclass
 class RuleChange:
     """A change of the rules, proposed by the agent: a new rule ("add"), or a new expression for an
-    existing rule ("update"), and possibly a new description. The action "none" means no proposal.
+    existing rule ("update"), and possibly a new description.
     """
 
     action: str
     expr: str
+    # The reason of the change: the description of a new rule without `desc`
     reason: str = ""
     # Number of the rule, starting from 1: of the updated rule, or of the new rule once checked
     rule: Optional[int] = None
     type: Optional[str] = None
     cat: Optional[str] = None
-    # New description of the updated rule, empty to keep its description
+    # Description of the new rule, or new description of the updated rule, empty to keep it
     new_desc: str = ""
-    # For the action "none": the categories that the transaction could have, the most likely first
-    candidates: List[str] = field(default_factory=list)
     # Expression and description of the updated rule before the change
     old_expr: str = ""
     old_desc: str = ""
@@ -187,7 +187,6 @@ class RuleChange:
 
     @staticmethod
     def load(raw: Dict) -> "RuleChange":
-        candidates = raw.get("candidates")
         return RuleChange(
             action=str(raw.get("action", "")),
             expr=str(raw.get("expr", "")),
@@ -196,19 +195,14 @@ class RuleChange:
             type=raw.get("type"),
             cat=raw.get("cat"),
             new_desc=str(raw.get("desc") or ""),
-            candidates=(
-                [c for c in candidates if isinstance(c, str)]
-                if isinstance(candidates, list)
-                else []
-            ),
         )
 
     @property
     def desc(self) -> str:
-        """The description of the rule: the reason of a new rule, or the new description of an
-        updated rule, empty to keep its description."""
+        """The description of the rule: of a new rule, its reason by default, or the new
+        description of an updated rule, empty to keep its description."""
         if self.action == "add":
-            return description(self.reason)
+            return description(self.new_desc or self.reason)
         return description(self.new_desc) if self.action == "update" else ""
 
     def summary(self) -> str:
@@ -217,6 +211,75 @@ class RuleChange:
         if self.action == "add":
             return f"add rule '{self.expr}' ({self.type}, {self.cat})"
         return f"{self.action} '{self.expr}'"
+
+
+def check_outcome(
+    tx_type: Optional[str], cat: Optional[str], categories: Set[str]
+) -> str:
+    """Check the type and the category given to transactions.
+
+    :return: why they are invalid, empty if they are valid
+    """
+    if tx_type not in TxType.values():
+        return f"unknown type: {tx_type!r}"
+    if not isinstance(cat, str) or cat.count("/") != 1:
+        return f"invalid category: {cat!r}, expected format: main/sub"
+    if cat == "/":
+        if tx_type == TxType.EXPENSE.value:
+            return "an expense requires a category"
+    elif cat not in categories:
+        return f"unknown category: {cat!r}"
+    return ""
+
+
+@dataclass
+class Categorization:
+    """The categorization of an uncategorized transaction, proposed by the agent: its type and its
+    category, and the rule persisting them for the next transactions of the merchant, if any. The
+    action "none" means no proposal."""
+
+    action: str
+    type: Optional[str] = None
+    cat: Optional[str] = None
+    reason: str = ""
+    # The categories that the transaction could have, the most likely first
+    candidates: List[str] = field(default_factory=list)
+    rule: Optional[RuleChange] = None
+    # Why the categorization is rejected, empty if it is accepted
+    error: str = ""
+
+    @staticmethod
+    def load(raw: Dict) -> "Categorization":
+        candidates = raw.get("candidates")
+        categorization = Categorization(
+            action=str(raw.get("action", "")),
+            type=raw.get("type"),
+            cat=raw.get("cat"),
+            reason=str(raw.get("reason", "")),
+            candidates=(
+                [c for c in candidates if isinstance(c, str)]
+                if isinstance(candidates, list)
+                else []
+            ),
+        )
+        if isinstance(raw.get("rule"), dict):
+            categorization.rule = categorization.rule_change(raw["rule"])
+        return categorization
+
+    def rule_change(self, raw: Dict) -> RuleChange:
+        """Load a rule proposed for this categorization: a new rule gets its type and category,
+        and its reason as default description."""
+        return RuleChange.load(
+            dict(raw, type=self.type, cat=self.cat, reason=self.reason)
+        )
+
+    @property
+    def outcome(self) -> Outcome:
+        main, sub = str(self.cat).split("/")[:2]
+        return str(self.type), main, sub
+
+    def summary(self) -> str:
+        return f"{self.type}, {self.cat}"
 
 
 class RuleChecker:
@@ -266,16 +329,7 @@ class RuleChecker:
             return ""
 
         if change.action == "add":
-            if change.type not in TxType.values():
-                return f"unknown type: {change.type!r}"
-            if not isinstance(change.cat, str) or change.cat.count("/") != 1:
-                return f"invalid category: {change.cat!r}, expected format: main/sub"
-            if change.cat == "/":
-                if change.type == TxType.EXPENSE.value:
-                    return "an expense requires a category"
-            elif change.cat not in self.categories:
-                return f"unknown category: {change.cat!r}"
-            return ""
+            return check_outcome(change.type, change.cat, self.categories)
 
         return f"unknown action: {change.action!r}"
 
@@ -354,6 +408,12 @@ class RuleChecker:
         """
         result = self.evaluate(change)
         return [] if result is None else result[2]
+
+    def categorize(self, label: str, outcome: Outcome) -> None:
+        """Categorize the transactions of an uncategorized label by hand, without rule: the next
+        changes must keep their category."""
+        self.history.setdefault(label, set()).add(outcome)
+        self.uncategorized.pop(label, None)
 
     def apply(self, change: RuleChange) -> List[str]:
         """Apply an accepted change to the rules. The labels that it categorizes are then checked
@@ -487,10 +547,11 @@ def to_amount(value: str) -> Optional[float]:
 # ---------------------------------------------------------------------------------------------
 
 PROMPT = """\
-You help categorize the transactions of Finance Toolkit, a personal finance tool, by improving \
-its auto-complete rules: propose one change of the rules categorizing the uncategorized \
-transaction given at the end. Work only with the files of the current directory, and do not ask \
-questions.
+You help categorize the transactions of Finance Toolkit, a personal finance tool. Categorize the \
+uncategorized transaction given at the end: give its type and its category. If its merchant is \
+clearly identified, and its transactions are likely to recur, also propose an auto-complete rule \
+giving them this type and this category, so that the next ones are categorized automatically. \
+Work only with the files of the current directory, and do not ask questions.
 
 How the rules work: the expression (`Expr`) of a rule is a Python regular expression, matched \
 against the label of a transaction with `re.match`: from the start of the label, and case \
@@ -511,83 +572,115 @@ if any.
 - `categories.csv`: the valid categories, with their description (`Description`), if any: \
 what each category contains.
 
-Find the change from:
-1. An existing rule missing the label, e.g. because another bank or card spells or truncates \
-the name of the merchant differently, such as "STREAMPL" or "Streamplus" instead of \
-"STREAMPLUS": update its expression (action "update") to match the label too, e.g. with an \
-alternation or `(?i)`.
-2. Similar labels in `history.csv` categorized by hand, or other uncategorized transactions of the \
-same merchant: add a rule (action "add") matching them too.
-3. The details given by the bank, to identify the merchant or confirm its category.
-4. The descriptions of the categories, to choose the category of the merchant.
+Find the category from:
+1. The labels of `history.csv` and the rules of `rules.csv` of the same merchant: a merchant \
+keeps its category, even when another bank or card spells or truncates its name differently, \
+such as "STREAMPL" or "Streamplus" instead of "STREAMPLUS".
+2. The details given by the bank, to identify the merchant or confirm its category.
+3. The descriptions of the categories, to choose the category of the merchant.
 
-Constraints:
-- Use only the categories of `categories.csv`, and the types expense, income, transfer, tax and \
-credit. A type other than expense can have no category: `/`.
-- An updated expression must still match all the labels that the rule matches now, and no label \
-categorized differently. The change is checked against all the transactions, shared or not: a \
-change altering the category of a categorized transaction is rejected.
+Use only the categories of `categories.csv`, and the types expense, income, transfer, tax and \
+credit. A type other than expense can have no category: `/`. In `reason`, explain the category in \
+one to three sentences, quoting the evidence, e.g. a label of `history.csv`.
+
+The rule (`rule`) is optional:
+- Propose one only for a clearly identified merchant or a recurring pattern, e.g. a shop, a \
+subscription or an employer: not for a one-off transaction, a transfer between people, a cash \
+withdrawal, or a label made of references only.
+- When an existing rule of the merchant, with the same type and category, misses the label, e.g. \
+because another bank or card spells or truncates the name differently, update its expression \
+(action "update") to match the label too, e.g. with an alternation or `(?i)`. Otherwise, add a \
+rule (action "add"): it gets the type and the category of the transaction.
+- The expression must match the transaction. An updated expression must still match all the \
+labels that the rule matches now. The rule is checked against all the transactions, shared or \
+not: a rule altering the category of a categorized transaction is rejected.
 - Keep the expressions specific to a merchant, like the existing ones, e.g. `.*VIDEOCLUB.*`: never \
 match only generic words such as "CB", "CARTE", "PRLV", "SEPA", "VIR", "FACT", a city, a date or \
 a reference.
-- Prefer updating the rule of a merchant to adding another rule for it.
-- Leave uncategorized the transactions without a clear merchant or category, e.g. transfers \
-between people, cash withdrawals, or labels made of references only.
+- In `desc`, the description of a new rule: describe the merchant, and why it has this category. \
+For an update, the new description of the rule if the change makes the current one (`rules.csv`) \
+incomplete, e.g. to mention another spelling of the merchant: merge the new information into it, \
+instead of appending a sentence. Omit `desc` to keep the description.
 
-The change is checked against all the transactions, then reviewed by the user. In `reason`, \
-explain it in one to three sentences, quoting the evidence, e.g. a label of `history.csv`. The \
-reason of a new rule is saved as its description: describe the merchant, and why it has this \
-category. For an update, give in `desc` the new description of the rule if the change makes the \
-current one (`rules.csv`) incomplete, e.g. to mention another spelling of the merchant: merge the \
-new information into it, instead of appending a sentence. Omit `desc` to keep the description.
-
-If the transaction cannot be categorized with confidence, return the action "none", with the \
-reason, and in `candidates` the categories that it could have, if any, the most likely first: \
-the user can then choose the category, or give more information about the transaction.
+The user reviews the categorization, then the rule. If the transaction cannot be categorized with \
+confidence, return the action "none", with the reason. In `candidates`, give the categories that \
+the transaction could have, if any, the most likely first: the user can then choose the category, \
+or give more information about the transaction.
 """
 
 CHOSEN_CATEGORY = """\
-Propose a change giving this category: update the rule of the merchant if it has this category, \
-or add a rule. Its description must explain the decision of the user: merge the explanation of \
-the user, rephrased, with what you know of the merchant, and for an update with the current \
-description of the rule, into one text, instead of appending the explanation. For an update, give \
-the description in `desc`. Return the action "none" only if no rule can match the transaction, \
-e.g. when its label has no word specific to the merchant.\
+Categorize the transaction with this category, as the user decided. If you propose a rule, its \
+description must explain the decision of the user: merge the explanation of the user, rephrased, \
+with what you know of the merchant, and for an update with the current description of the rule, \
+into one text, instead of appending the explanation.\
 """
 
+RULE_TASK = """\
+Propose the rule again, changed accordingly: with the action "add" or "update", the expression, \
+and the description (`desc`), following the constraints above. Return the action "none" if no \
+rule fits, with the reason.\
+"""
+
+# The fields of a rule proposed by the agent
+RULE_PROPERTIES = {
+    "action": {"type": "string", "enum": ["add", "update"]},
+    "rule": {
+        "type": "integer",
+        "description": "For 'update' only: the number of the rule (Rule).",
+    },
+    "expr": {
+        "type": "string",
+        "description": "The regular expression, the new one for 'update'.",
+    },
+    "desc": {
+        "type": "string",
+        "description": "The description of a new rule, or the new description of an updated"
+        " rule, if it changes.",
+    },
+}
+
+# The categorization of a transaction, with the rule persisting it, if any
 SCHEMA = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["add", "update", "none"]},
-        "rule": {
-            "type": "integer",
-            "description": "For 'update' only: the number of the rule (Rule).",
-        },
-        "expr": {
-            "type": "string",
-            "description": "The regular expression, the new one for 'update'.",
-        },
+        "action": {"type": "string", "enum": ["categorize", "none"]},
         "type": {
             "type": "string",
             "enum": sorted(TxType.values()),
-            "description": "For 'add' only: the type of the transactions.",
+            "description": "For 'categorize': the type of the transaction.",
         },
         "cat": {
             "type": "string",
-            "description": "For 'add' only: a category of categories.csv, or '/'.",
+            "description": "For 'categorize': a category of categories.csv, or '/'.",
         },
-        "desc": {
-            "type": "string",
-            "description": "For 'update' only: the new description of the rule, if it changes.",
-        },
+        "reason": {"type": "string"},
         "candidates": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "For 'none' only: the categories of categories.csv that the"
-            " transaction could have, the most likely first.",
+            "description": "The categories of categories.csv that the transaction could have,"
+            " the most likely first.",
         },
-        "reason": {"type": "string"},
+        "rule": {
+            "type": "object",
+            "properties": RULE_PROPERTIES,
+            "required": ["action", "expr"],
+            "additionalProperties": False,
+            "description": "For 'categorize', optional: the auto-complete rule giving this type"
+            " and this category to the transaction, and to the next ones of the merchant.",
+        },
     },
+    "required": ["action", "reason"],
+    "additionalProperties": False,
+}
+
+# A rule changed at the request of the user
+RULE_SCHEMA = {
+    "type": "object",
+    "properties": dict(
+        RULE_PROPERTIES,
+        action={"type": "string", "enum": ["add", "update", "none"]},
+        reason={"type": "string"},
+    ),
     "required": ["action", "reason"],
     "additionalProperties": False,
 }
@@ -595,9 +688,10 @@ SCHEMA = {
 
 @dataclass
 class Feedback:
-    """What the user tells the agent about a transaction, after an answer without valid proposal."""
+    """What the user tells the agent about a transaction, after a categorization that the user
+    does not accept, or an answer without valid categorization."""
 
-    # The previous answer of the agent, without valid proposal
+    # The previous answer of the agent
     previous: str = ""
     # More information about the transaction
     information: List[str] = field(default_factory=list)
@@ -612,7 +706,9 @@ class Feedback:
             for info in self.information
         ]
         if self.category is None:
-            lines.append("Propose a change with this information, or none.")
+            lines.append(
+                "Categorize the transaction with this information, or return none."
+            )
         else:
             because = f', because: "{self.explanation}"' if self.explanation else "."
             lines += [
@@ -622,28 +718,47 @@ class Feedback:
         return "\n" + "\n".join(lines) + "\n"
 
 
-def prompt(
-    tx_id: int,
-    feedback: Optional[Feedback] = None,
-    rejected: Optional[RuleChange] = None,
-) -> str:
-    """Return the prompt asking a change for the uncategorized transaction of the given id.
-
-    :param feedback: what the user said about the transaction, if any
-    :param rejected: the previous proposal, if it is rejected
-    """
-    text = (
+def task(tx_id: int) -> str:
+    return (
         PROMPT
         + f"\nThe transaction to categorize: Id {tx_id} of `uncategorized.csv`.\n"
     )
+
+
+def prompt(
+    tx_id: int,
+    feedback: Optional[Feedback] = None,
+    rejected: Optional[Categorization] = None,
+) -> str:
+    """Return the prompt asking the categorization of the uncategorized transaction of the given
+    id.
+
+    :param feedback: what the user said about the transaction, if any
+    :param rejected: the previous categorization, if it is rejected
+    """
+    text = task(tx_id)
     if feedback is not None:
         text += feedback.prompt()
     if rejected is not None:
         text += (
-            f"\nYour previous proposal is rejected: {rejected.summary()}: {rejected.error}."
-            " Propose another change, or none.\n"
+            f"\nYour previous categorization is rejected: {rejected.summary()}:"
+            f" {rejected.error}. Propose another categorization, or none.\n"
         )
     return text
+
+
+def rule_prompt(
+    tx_id: int, categorization: Categorization, rule: RuleChange, request: str
+) -> str:
+    """Return the prompt asking to change the rule proposed for a categorized transaction.
+
+    :param request: what to change, e.g. the instruction of the user
+    """
+    desc = f', with the description: "{rule.desc}"' if rule.desc else ""
+    return task(tx_id) + (
+        f"\nThe transaction is categorized: {categorization.summary()}. Your rule:"
+        f" {rule.summary()}{desc}.\n{request}\n{RULE_TASK}\n"
+    )
 
 
 def words(text: str) -> Set[str]:
@@ -1185,8 +1300,28 @@ def format_field(name: str, value: str) -> str:
     )
 
 
-def format_proposal(change: RuleChange, rows: DataFrame) -> str:
-    """Format a proposed change, with the transactions that it categorizes."""
+def format_transactions(rows: DataFrame) -> List[str]:
+    """Format the transactions categorized by a categorization or a rule."""
+    lines = [f"  Categorizes {len(rows)} transaction(s):"]
+    lines += [f"    {format_tx(row)}" for _, row in rows.head(MAX_LISTED).iterrows()]
+    if len(rows) > MAX_LISTED:
+        lines.append(f"    ... and {len(rows) - MAX_LISTED} more.")
+    return lines
+
+
+def format_categorization(categorization: Categorization, rows: DataFrame) -> str:
+    """Format a categorization, with the transactions that it categorizes: those of the label."""
+    fields = [
+        ("Type", categorization.type),
+        ("Category", categorization.cat),
+        ("Reason", description(categorization.reason)),
+    ]
+    lines = ["Categorization:"] + [format_field(name, value) for name, value in fields]
+    return "\n".join(lines + format_transactions(rows))
+
+
+def format_rule(change: RuleChange, rows: DataFrame) -> str:
+    """Format a rule proposed for a categorization, with the transactions that it categorizes."""
     if change.action == "update":
         fields = [
             ("Action", f"update rule {change.rule}"),
@@ -1197,22 +1332,13 @@ def format_proposal(change: RuleChange, rows: DataFrame) -> str:
             ("Action", f"add rule {change.rule}"),
             ("Expression", f"'{change.expr}'"),
         ]
-    fields += [("Type", change.type), ("Category", change.cat)]
-    if change.action == "add":
+    if change.desc:
         fields.append(("Description", change.desc))
-    else:
-        if change.desc:
-            fields.append(("Description", change.desc))
-            if change.old_desc:
-                fields.append(("Replaces", change.old_desc))
-        fields.append(("Reason", description(change.reason)))
-
-    lines = ["Proposal:"] + [format_field(name, value) for name, value in fields]
-    lines.append(f"  Categorizes {change.categorized} transaction(s):")
-    lines += [f"    {format_tx(row)}" for _, row in rows.head(MAX_LISTED).iterrows()]
-    if len(rows) > MAX_LISTED:
-        lines.append(f"    ... and {len(rows) - MAX_LISTED} more.")
-    return "\n".join(lines)
+        if change.action == "update" and change.old_desc:
+            fields.append(("Replaces", change.old_desc))
+    lines = ["Rule, for the next transactions:"]
+    lines += [format_field(name, value) for name, value in fields]
+    return "\n".join(lines + format_transactions(rows))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1221,7 +1347,8 @@ def format_proposal(change: RuleChange, rows: DataFrame) -> str:
 
 
 class Review:
-    """The review of the changes proposed by the agent, one uncategorized transaction at a time."""
+    """The review of the categorizations proposed by the agent, and of their rules, one
+    uncategorized transaction at a time."""
 
     def __init__(
         self,
@@ -1318,8 +1445,13 @@ class Review:
         if finished:
             print("Finished.")
 
+    def same_label(self, row: pd.Series) -> DataFrame:
+        """The uncategorized transactions of the label of a transaction, categorized together."""
+        uncategorized = self.uncategorized()
+        return uncategorized[uncategorized["Label"] == row["Label"]]
+
     def review(self, row: pd.Series, left: int) -> bool:
-        """Review the change proposed for a transaction.
+        """Review the categorization proposed for a transaction, then the rule persisting it.
 
         :return: whether to continue with the next transaction
         """
@@ -1331,18 +1463,17 @@ class Review:
 
         feedback: Optional[Feedback] = None
         while True:
-            change, labels = self.propose(row, feedback)
-            if change.action != "none" and not change.error:
-                break
-            # No valid proposal: the user can choose the category, or give more information
+            categorization = self.propose(row, feedback)
+            valid = categorization.action == "categorize" and not categorization.error
+            if valid:
+                print(format_categorization(categorization, self.same_label(row)))
+                if feedback is not None and feedback.category == categorization.cat:
+                    break  # the category chosen by the user
             feedback = feedback or Feedback()
-            feedback.previous = (
-                f"Your previous answer is no proposal, because: {change.reason}"
-                if change.action == "none"
-                else f"Your previous proposal is rejected: {change.summary()}:"
-                f" {change.error}."
-            )
-            answer = self.ask_feedback(feedback, change.candidates)
+            feedback.previous = previous_answer(categorization)
+            answer = self.ask_feedback(feedback, categorization.candidates, valid)
+            if answer == "y":
+                break
             if answer == "q":
                 print("Stopped.")
                 return False
@@ -1351,48 +1482,45 @@ class Review:
                 print("Skipped.")
                 return True
 
-        print(format_proposal(change, self.queue[self.queue["Label"].isin(labels)]))
-        answer = choose(
-            self.ask,
-            "Apply this change? [y]es, [n]o, [q]uit: ",
-            {"y": "y", "yes": "y", "n": "n", "no": "n", "q": "q", "quit": "q"},
-            end="q",
-        )
-        if answer == "q":
-            print("Stopped.")
-            return False
-        if answer == "n":
-            self.skipped.update(labels)
-            print("Skipped.")
-            return True
-        self.save(change)
+        rule = self.review_rule(row, categorization)
+        self.save(row, categorization, rule)
         return True
 
-    def ask_feedback(self, feedback: Feedback, candidates: List[str]) -> str:
-        """Ask the user what to do with a transaction without valid proposal, and add the answer
+    def ask_feedback(
+        self, feedback: Feedback, candidates: List[str], valid: bool
+    ) -> str:
+        """Ask the user what to do with the categorization of a transaction, and add the answer
         to the feedback for the agent.
 
         :param candidates: the categories that the transaction could have, according to the agent
-        :return: "c" for a category chosen, "i" for more information, "s" to skip, "q" to quit
+        :param valid: whether there is a valid categorization, that the user can accept
+        :return: "y" to accept the categorization, "c" for a category chosen, "i" for more
+            information, "s" to skip, "q" to quit
         """
-        while True:
-            answer = choose(
-                self.ask,
-                "Choose the category (c) yourself, give more information (i), skip (s)"
-                " or quit (q)? [c/i/S/q]: ",
-                {
-                    "c": "c",
-                    "choose": "c",
-                    "i": "i",
-                    "info": "i",
-                    "s": "s",
-                    "skip": "s",
-                    "": "s",
-                    "q": "q",
-                    "quit": "q",
-                },
-                end="q",
+        answers = {
+            "c": "c",
+            "choose": "c",
+            "i": "i",
+            "info": "i",
+            "s": "s",
+            "skip": "s",
+            "q": "q",
+            "quit": "q",
+        }
+        if valid:
+            question = (
+                "Accept the category (y), choose another category (c), give more information"
+                " (i), skip (s) or quit (q)? [Y/c/i/s/q]: "
             )
+            answers.update({"y": "y", "yes": "y", "": "y"})
+        else:
+            question = (
+                "Choose the category (c) yourself, give more information (i), skip (s)"
+                " or quit (q)? [c/i/S/q]: "
+            )
+            answers[""] = "s"
+        while True:
+            answer = choose(self.ask, question, answers, end="q")
             if answer == "i":
                 information = read_text(
                     self.ask,
@@ -1413,6 +1541,116 @@ class Review:
                     return answer
             else:
                 return answer
+
+    def review_rule(
+        self, row: pd.Series, categorization: Categorization
+    ) -> Optional[RuleChange]:
+        """Review the rule proposed with an accepted categorization, if any: the user saves it,
+        updates it with an instruction for the agent, until satisfied, or categorizes the
+        transaction without rule.
+
+        :return: the rule to save, if any
+        """
+        rule = categorization.rule
+        # Whether the rule is already changed by the agent after a rejection
+        retried = False
+        while rule is not None:
+            labels = self.check_rule(row, categorization, rule)
+            if rule.error:
+                print(f"Rejected rule: {rule.summary()}: {rule.error}.")
+                if retried:
+                    print("No valid rule.")
+                    return None
+                retried = True
+                request = f"It is rejected: {rule.error}."
+                rule = self.change_rule(row, categorization, rule, request)
+                continue
+            retried = False
+            print(format_rule(rule, self.queue[self.queue["Label"].isin(labels)]))
+            answer = choose(
+                self.ask,
+                "Save the rule into the auto-complete (y), update it (u), or not (n)?"
+                " [Y/u/n]: ",
+                {
+                    "y": "y",
+                    "yes": "y",
+                    "": "y",
+                    "u": "u",
+                    "update": "u",
+                    "n": "n",
+                    "no": "n",
+                },
+                end="n",
+            )
+            if answer == "y":
+                return rule
+            if answer == "n":
+                return None
+            instruction = read_text(
+                self.ask, "How to update the rule? (shared with Claude Code): "
+            )
+            if instruction:
+                request = f'The user asks to update it: "{instruction}"'
+                rule = self.change_rule(row, categorization, rule, request)
+        return None
+
+    def check_rule(
+        self, row: pd.Series, categorization: Categorization, rule: RuleChange
+    ) -> List[str]:
+        """Check a rule proposed for a categorization, without applying it: set its error if it
+        is rejected. It must give the type and the category of the categorization to the
+        transaction.
+
+        :return: the uncategorized labels that the rule categorizes, if it is accepted
+        """
+        labels = self.checker.check(rule)
+        if not rule.error and row["Label"] not in labels:
+            rule.error = "it does not match the transaction"
+        if not rule.error and (rule.type, rule.cat) != (
+            categorization.type,
+            categorization.cat,
+        ):
+            rule.error = f"it gives {rule.type}, {rule.cat}, instead of {categorization.summary()}"
+        return [] if rule.error else labels
+
+    def change_rule(
+        self,
+        row: pd.Series,
+        categorization: Categorization,
+        rule: RuleChange,
+        request: str,
+    ) -> Optional[RuleChange]:
+        """Ask the agent to change the rule proposed for a categorization.
+
+        :param request: what to change, e.g. the instruction of the user
+        :return: the new rule, if any
+        """
+        output = self.run_agent(
+            row,
+            rule_prompt(row["Id"], categorization, rule, request),
+            RULE_SCHEMA,
+            "Asking Claude Code to update the rule...",
+        )
+        if output.get("action") == "none":
+            print("No rule:")
+            print(format_field("Reason", description(str(output.get("reason", "")))))
+            return None
+        return categorization.rule_change(output)
+
+    def check_categorization(
+        self, categorization: Categorization, feedback: Optional[Feedback]
+    ) -> str:
+        """Check a categorization: its type and its category, the one chosen by the user if any.
+
+        :return: why it is rejected, empty if it is accepted
+        """
+        error = check_outcome(
+            categorization.type, categorization.cat, self.checker.categories
+        )
+        chosen = feedback.category if feedback is not None else None
+        if not error and chosen is not None and categorization.cat != chosen:
+            error = f"its category is not {chosen}, chosen by the user"
+        return error
 
     def choose_category(self, candidates: List[str]) -> Optional[str]:
         """Ask the user to choose a category: one of the candidates by its number, or any
@@ -1455,78 +1693,115 @@ class Review:
             else:
                 print(f"Unknown category: {answer!r}.")
 
-    def propose(
-        self, row: pd.Series, feedback: Optional[Feedback] = None
-    ) -> Tuple[RuleChange, List[str]]:
-        """Ask the agent to propose a change for a transaction, and check it.
+    def run_agent(self, row: pd.Series, text: str, schema: Dict, message: str) -> Dict:
+        """Run the agent with the data shared for a transaction.
 
-        :param feedback: what the user said about the transaction, if any
-        :return: the last answer of the agent: an accepted change, the action "none", or a rejected
-            change, with its error; and the uncategorized labels that an accepted change
-            categorizes
+        :param message: the message printed, where `{shared}` is the summary of the shared data
         """
         shared = share(
             row, self.uncategorized(), self.tx, self.checker, self.similarity
         )
-        rejected = None
         with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
             shared.write(
                 Path(d), [self.cfg.category_dict[c] for c in self.cfg.categories()]
             )
-            for _ in range(ATTEMPTS):
-                if rejected is not None:
-                    message = "Asking Claude Code for another proposal..."
-                elif feedback is not None:
-                    message = (
-                        "Asking Claude Code again, with your answer"
-                        f" (shared: {shared.summary()})..."
-                    )
-                else:
-                    message = f"Asking Claude Code (shared: {shared.summary()})..."
-                print(message, flush=True)
-                output = self.agent.run(
-                    prompt(row["Id"], feedback, rejected), SCHEMA, Path(d)
+            print(message.format(shared=shared.summary()), flush=True)
+            output = self.agent.run(text, schema, Path(d))
+        logging.debug(f"Agent output: {json.dumps(output)}")
+        return output
+
+    def propose(
+        self, row: pd.Series, feedback: Optional[Feedback] = None
+    ) -> Categorization:
+        """Ask the agent to categorize a transaction, and check the categorization.
+
+        :param feedback: what the user said about the transaction, if any
+        :return: the last answer of the agent: an accepted categorization, the action "none", or
+            a rejected categorization, with its error
+        """
+        rejected = None
+        for _ in range(ATTEMPTS):
+            if rejected is not None:
+                message = "Asking Claude Code for another categorization..."
+            elif feedback is not None:
+                message = (
+                    "Asking Claude Code again, with your answer (shared: {shared})..."
                 )
-                logging.debug(f"Agent output: {json.dumps(output)}")
+            else:
+                message = "Asking Claude Code (shared: {shared})..."
+            output = self.run_agent(
+                row, prompt(row["Id"], feedback, rejected), SCHEMA, message
+            )
+            categorization = Categorization.load(output)
+            if categorization.action == "none":
+                print("No proposal:")
+                print(format_field("Reason", description(categorization.reason)))
+                return categorization
+            categorization.error = self.check_categorization(categorization, feedback)
+            if not categorization.error:
+                return categorization
+            print(
+                f"Rejected categorization: {categorization.summary()}:"
+                f" {categorization.error}."
+            )
+            rejected = categorization
+        print("No valid categorization.")
+        return rejected
 
-                change = RuleChange.load(output)
-                if change.action == "none":
-                    print("No proposal:")
-                    print(format_field("Reason", description(change.reason)))
-                    return change, []
-                labels = self.checker.check(change)
-                chosen = feedback.category if feedback is not None else None
-                if not change.error and chosen is not None and change.cat != chosen:
-                    change.error = f"its category is not {chosen}, chosen by the user"
-                if not change.error:
-                    return change, labels
-                print(f"Rejected proposal: {change.summary()}: {change.error}.")
-                rejected = change
-        print("No valid proposal.")
-        return rejected, []
-
-    def save(self, change: RuleChange) -> None:
-        """Write an accepted change into the configuration file, and categorize the transactions
-        in the monthly files."""
-        write_rules(self.cfg.cfg_path, [change])
-        labels = self.checker.apply(change)
-        counts = apply_rules(month_files(self.cfg, self.months), self.checker.rules)
+    def save(
+        self,
+        row: pd.Series,
+        categorization: Categorization,
+        rule: Optional[RuleChange],
+    ) -> None:
+        """Categorize the transactions of the label in the monthly files: with the rule, if any,
+        written into the configuration file, and then also the other transactions that the rule
+        matches."""
+        paths = month_files(self.cfg, self.months)
+        if rule is not None:
+            write_rules(self.cfg.cfg_path, [rule])
+            labels = self.checker.apply(rule)
+            counts = apply_rules(paths, self.checker.rules)
+            if rule.action == "update":
+                self.updated.append(rule.rule)
+            else:
+                self.added.append(rule.rule)
+        else:
+            label = row["Label"]
+            exact = Rule(
+                re.escape(label) + r"\Z", categorization.type, categorization.cat
+            )
+            counts = apply_rules(paths, [exact])
+            self.checker.categorize(label, categorization.outcome)
+            labels = [label]
         add_counts(self.counts, counts)
 
         mask = self.in_scope & is_uncategorized(self.tx) & self.tx["Label"].isin(labels)
-        outcome = self.checker.rules[change.rule - 1].outcome
-        for column, value in zip(["Type", "MainCategory", "SubCategory"], outcome):
+        for column, value in zip(
+            ["Type", "MainCategory", "SubCategory"], categorization.outcome
+        ):
             self.tx.loc[mask, column] = value
-
-        if change.action == "update":
-            self.updated.append(change.rule)
+        categorized = f"{sum(counts.values())} transaction(s) categorized"
+        if rule is None:
+            print(f"Saved: {categorized}, without rule.")
         else:
-            self.added.append(change.rule)
-        verb = "updated" if change.action == "update" else "added"
-        print(
-            f"Saved: rule {change.rule} {verb},"
-            f" {sum(counts.values())} transaction(s) categorized."
+            verb = "updated" if rule.action == "update" else "added"
+            print(f"Saved: rule {rule.rule} {verb}, {categorized}.")
+
+
+def previous_answer(categorization: Categorization) -> str:
+    """Tell the agent its previous answer, for the user's feedback."""
+    if categorization.action == "none":
+        return f"Your previous answer is no proposal, because: {categorization.reason}"
+    if categorization.error:
+        return (
+            f"Your previous categorization is rejected: {categorization.summary()}:"
+            f" {categorization.error}."
         )
+    return (
+        f"Your previous categorization: {categorization.summary()}, because:"
+        f" {categorization.reason}"
+    )
 
 
 def categorize(
@@ -1535,9 +1810,10 @@ def categorize(
     agent=None,
     ask: Optional[Ask] = None,
 ) -> None:
-    """Categorize the uncategorized transactions: for each of them, the agent proposes a change of
-    the auto-complete rules, and the user accepts it or not. An accepted change is written into the
-    configuration file at once, and applied to the monthly files.
+    """Categorize the uncategorized transactions: for each of them, the agent proposes a type and
+    a category, and possibly an auto-complete rule giving them to the next transactions of the
+    merchant. The user reviews the categorization, then the rule. The transactions are categorized
+    in the monthly files at once, and an accepted rule is written into the configuration file.
 
     :param cfg: the configuration
     :param months: the months of the transactions to categorize, e.g. {"2026-11"}, default: all
@@ -1576,8 +1852,8 @@ def categorize(
     try:
         if not review.queue.empty:
             print(
-                "For each of the others, Claude Code proposes a change of the auto-complete"
-                " rules, for you to review."
+                "For each of the others, Claude Code proposes a category, and a rule for the"
+                " next transactions of the merchant, for you to review."
             )
             review.run()
     except (AgentError, CategorizeError):
@@ -1609,7 +1885,7 @@ def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
         return
     answer = choose(
         input,
-        "Categorize them now with Claude Code, reviewing each change? [y/N]: ",
+        "Categorize them now with Claude Code, reviewing each one? [y/N]: ",
         {"y": "y", "yes": "y", "n": "n", "no": "n", "": "n"},
         end="n",
     )
