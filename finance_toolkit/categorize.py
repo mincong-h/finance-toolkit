@@ -925,6 +925,59 @@ def update_edits(text: str, rules: yaml.Node, change: RuleChange) -> List[Edit]:
     return [expr_edit, (eol, eol, f"\n{indent}desc: {block}")]
 
 
+def add_edits(
+    text: str, key: yaml.Node, rules: yaml.Node, change: RuleChange
+) -> List[Edit]:
+    """Return the edits of the configuration file appending a new rule, in the style of the last
+    rule. In a section without rules, e.g. `auto-complete:` or `auto-complete: []`, the rule is
+    written in block style, instead of the empty value.
+    """
+    edits: List[Edit] = []
+    if isinstance(rules, yaml.SequenceNode) and rules.value:
+        last = rules.value[-1]
+        start = last.start_mark.index
+        line_start = text.rfind("\n", 0, start) + 1
+        prefix = text[line_start:start]
+        flow = last.flow_style
+        spaced = text.startswith("{ ", start)
+        keys = [k.value for k, _ in last.value]
+        end = (
+            last.end_mark.index
+            if flow
+            else max(v.end_mark.index for _, v in last.value)
+        )
+    elif isinstance(rules, yaml.SequenceNode) or rules.tag == "tag:yaml.org,2002:null":
+        prefix, flow, spaced, keys, end = "  - ", False, False, [], key.end_mark.index
+        # The empty value, e.g. `[]` or `null`, if any, with the spaces before it
+        value_start, value_end = rules.start_mark.index, rules.end_mark.index
+        if value_start < value_end:
+            edits.append((len(text[:value_start].rstrip(" ")), value_end, ""))
+    else:
+        raise CategorizeError("unsupported format of the rules: expected a list")
+    if prefix.strip() != "-":
+        raise CategorizeError(f"unsupported format of the rules: {prefix!r}")
+
+    indent = " " * len(prefix)
+    values = {
+        "expr": quote(change.expr),
+        "type": change.type,
+        "cat": scalar(change.cat),
+    }
+    order = [k for k in keys if k in values] + [k for k in values if k not in keys]
+    fields = [f"{k}: {values[k]}" for k in order]
+    if flow and not change.desc:
+        item = ", ".join(fields)
+        line = prefix + ("{ " + item + " }" if spaced else "{" + item + "}")
+    else:
+        if change.desc:
+            fields.append("desc: " + literal_block(change.desc, indent + "  "))
+        line = prefix + ("\n" + indent).join(fields)
+    # The end mark of a block scalar is after its line breaks, and blank lines
+    eol = line_end(text, len(text[:end].rstrip()))
+    edits.append((eol, eol, "\n" + line))
+    return edits
+
+
 def update_rules_text(text: str, changes: List[RuleChange]) -> str:
     """Apply the accepted changes to the YAML content of the configuration file, keeping its
     formatting and comments: an updated rule gets a new expression, and possibly a new
@@ -932,70 +985,25 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
 
     A rule with a description is written in block style, the description being a literal block
     scalar: it can span several lines.
+
+    The changes are applied one after the other, as they are checked: a change can update a rule
+    added or updated by a previous one.
     """
-    root = yaml.compose(text)
-    entry = next((kv for kv in root.value if kv[0].value == "auto-complete"), None)
-    if entry is None:
-        raise CategorizeError("no section 'auto-complete' in the configuration file")
-    key, rules = entry
-
-    edits: List[Edit] = []
-    for change in [c for c in changes if c.action == "update"]:
-        edits += update_edits(text, rules, change)
-
-    new_rules = [c for c in changes if c.action == "add"]
-    if new_rules:
-        if isinstance(rules, yaml.SequenceNode) and rules.value:
-            last = rules.value[-1]
-            start = last.start_mark.index
-            line_start = text.rfind("\n", 0, start) + 1
-            prefix = text[line_start:start]
-            flow = last.flow_style
-            spaced = text.startswith("{ ", start)
-            keys = [k.value for k, _ in last.value]
-            end = (
-                last.end_mark.index
-                if flow
-                else max(v.end_mark.index for _, v in last.value)
+    for change in changes:
+        root = yaml.compose(text)
+        entry = next((kv for kv in root.value if kv[0].value == "auto-complete"), None)
+        if entry is None:
+            raise CategorizeError(
+                "no section 'auto-complete' in the configuration file"
             )
-        else:  # `auto-complete:` without any rule
-            prefix, flow, spaced, keys, end = (
-                "  - ",
-                False,
-                False,
-                [],
-                key.end_mark.index,
-            )
-        if prefix.strip() != "-":
-            raise CategorizeError(f"unsupported format of the rules: {prefix!r}")
-
-        lines = []
-        indent = " " * len(prefix)
-        for change in new_rules:
-            values = {
-                "expr": quote(change.expr),
-                "type": change.type,
-                "cat": scalar(change.cat),
-            }
-            order = [k for k in keys if k in values] + [
-                k for k in values if k not in keys
-            ]
-            fields = [f"{k}: {values[k]}" for k in order]
-            if flow and not change.desc:
-                item = ", ".join(fields)
-                lines.append(
-                    prefix + ("{ " + item + " }" if spaced else "{" + item + "}")
-                )
-                continue
-            if change.desc:
-                fields.append("desc: " + literal_block(change.desc, indent + "  "))
-            lines.append(prefix + ("\n" + indent).join(fields))
-        # The end mark of a block scalar is after its line breaks, and blank lines
-        eol = line_end(text, len(text[:end].rstrip()))
-        edits.append((eol, eol, "".join("\n" + line for line in lines)))
-
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+        key, rules = entry
+        edits = (
+            update_edits(text, rules, change)
+            if change.action == "update"
+            else add_edits(text, key, rules, change)
+        )
+        for start, end, replacement in sorted(edits, reverse=True):
+            text = text[:start] + replacement + text[end:]
     return text
 
 

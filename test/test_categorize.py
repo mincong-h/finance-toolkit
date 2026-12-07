@@ -1605,6 +1605,63 @@ download-dir: ~/Downloads
     )
 
 
+def test_update_rules_text_changes_in_sequence():
+    text = "auto-complete:\n  - { type: expense, cat: food/restaurant, expr: '.*FLUNCH.*' }\n"
+    changes = [
+        # Two updates of a rule, the second one with a description
+        RuleChange(action="update", rule=1, expr=".*FLUNCH .*"),
+        RuleChange(action="update", rule=1, expr="(?i).*FLUNCH.*", new_desc="Flunch."),
+        # The update of a rule added before
+        RuleChange(
+            action="add", expr=".*FOUJITA.*", type="expense", cat="food/restaurant"
+        ),
+        RuleChange(action="update", rule=2, expr="(?i).*FOUJITA.*"),
+    ]
+
+    assert (
+        update_rules_text(text, changes)
+        == """\
+auto-complete:
+  - type: expense
+    cat: food/restaurant
+    expr: '(?i).*FLUNCH.*'
+    desc: |-
+      Flunch.
+  - type: expense
+    cat: food/restaurant
+    expr: '(?i).*FOUJITA.*'
+"""
+    )
+
+
+@pytest.mark.parametrize("empty", ["[]", "null", "~  # no rules yet"])
+def test_update_rules_text_empty_section(empty):
+    text = f"auto-complete: {empty}\ndownload-dir: ~/Downloads\n"
+    change = RuleChange(
+        action="add", expr=".*FLUNCH.*", type="expense", cat="food/restaurant"
+    )
+
+    # Then the empty value is replaced by the rule
+    comment = "  # no rules yet" if "#" in empty else ""
+    assert update_rules_text(text, [change]) == (
+        f"auto-complete:{comment}\n"
+        "  - expr: '.*FLUNCH.*'\n"
+        "    type: expense\n"
+        "    cat: food/restaurant\n"
+        "download-dir: ~/Downloads\n"
+    )
+
+
+def test_update_rules_text_invalid_section():
+    text = "auto-complete: {}\n"
+    change = RuleChange(
+        action="add", expr=".*FLUNCH.*", type="expense", cat="food/restaurant"
+    )
+
+    with pytest.raises(CategorizeError, match="expected a list"):
+        update_rules_text(text, [change])
+
+
 def test_write_rules_keeps_file_if_unexpected(tmp_path, monkeypatch):
     path = tmp_path / "finance-tools.yml"
     text = "auto-complete:\n  - { type: expense, cat: food/restaurant, expr: '.*FLUNCH.*' }\n"
