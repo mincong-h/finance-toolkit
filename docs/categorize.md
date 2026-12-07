@@ -170,8 +170,10 @@ script: it then only prints the command to run.
 
    It proposes one change, or none. It cannot run commands, edit files, or access the web.
 3. The command checks the change against all the transactions, and rejects it if it:
-   - changes the category of a categorized transaction, given by a rule or by hand,
+   - changes the category of a transaction: the one given by the rule matching it, even if the
+     transaction is still uncategorized, or the one given by hand,
    - categorizes no uncategorized transaction,
+   - matches any label, e.g. `.*` or `.+`,
    - uses an unknown category or type, or an invalid regular expression.
 
    The agent can then propose another change, once.

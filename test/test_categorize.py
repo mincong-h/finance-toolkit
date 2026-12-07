@@ -1193,6 +1193,27 @@ def test_check_accepted(checker, change, labels):
             {"action": "update", "rule": 2, "expr": ".*"},
             "the expression matches any label",
         ),
+        (
+            {"action": "update", "rule": 2, "expr": ".+"},
+            "the expression matches any label",
+        ),
+        (
+            {"action": "update", "rule": 2, "expr": "(?s).+"},
+            "the expression matches any label",
+        ),
+        (
+            {"action": "update", "rule": 2, "expr": "(?!.*STREAMPLUS).+"},
+            "the expression matches any label",
+        ),
+        (
+            {
+                "action": "add",
+                "expr": ".{5,}",
+                "type": "expense",
+                "cat": "leisure/streaming",
+            },
+            "the expression matches any label",
+        ),
         ({"action": "delete", "rule": 2, "expr": ".*X.*"}, "unknown action: 'delete'"),
         (
             {

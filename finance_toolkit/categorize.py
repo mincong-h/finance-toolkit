@@ -98,6 +98,9 @@ MAX_SHARED_RULES = 10
 
 SEPARATOR = "---------------"
 
+# Labels without any merchant: an expression matching one of them matches any label, e.g. `.+`
+ANY_LABELS = ["", "0", "CB 0000 FACT 010101"]
+
 
 class CategorizeError(Exception):
     pass
@@ -250,7 +253,7 @@ class RuleChecker:
             regex = re.compile(change.expr)
         except re.error as e:
             return f"invalid regular expression: {e}"
-        if not change.expr or regex.match(""):
+        if not change.expr or any(regex.match(label) for label in ANY_LABELS):
             return "the expression matches any label"
 
         if change.action == "update":
