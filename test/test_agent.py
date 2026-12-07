@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -8,10 +9,17 @@ from finance_toolkit.agent import AgentError, ClaudeCode
 
 FAKE_CLAUDE = """\
 #!{python}
-import json, os, sys
+import json, os, stat, sys
 from pathlib import Path
 
-Path({log!r}).write_text(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd()}}))
+stdin, devnull = os.fstat(0), os.stat(os.devnull)
+log = {{
+    "argv": sys.argv[1:],
+    "cwd": os.getcwd(),
+    "stdin": "devnull" if stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == devnull.st_rdev
+    else "other",
+}}
+Path({log!r}).write_text(json.dumps(log))
 sys.stdout.write({stdout!r})
 sys.stderr.write({stderr!r})
 sys.exit({code})
@@ -64,6 +72,26 @@ def test_run(tmp_path):
         "Read,Grep,Glob",
         "--no-session-persistence",
     ]
+
+
+def test_run_keeps_stdin_for_the_user(tmp_path):
+    claude = fake_claude(tmp_path, stdout=result(structured_output={}))
+    # Given answers of the user in the standard input
+    read, write = os.pipe()
+    os.write(write, b"y\n")
+    os.close(write)
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    try:
+        ClaudeCode(str(claude)).run("Categorize", {}, tmp_path)
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+        os.close(read)
+
+    # Then Claude Code does not get them
+    log = json.loads((tmp_path / "claude.log").read_text())
+    assert log["stdin"] == "devnull"
 
 
 @pytest.mark.parametrize(

@@ -49,8 +49,14 @@ class ClaudeCode:
         :param cwd: the working directory, containing the files that the agent can read
         """
         try:
+            # Without the standard input, kept for the user: in print mode, Claude Code reads
+            # it as part of the prompt
             process = subprocess.run(
-                self.args(prompt, schema), cwd=cwd, capture_output=True, text=True
+                self.args(prompt, schema),
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
             )
         except FileNotFoundError:
             raise AgentError(
