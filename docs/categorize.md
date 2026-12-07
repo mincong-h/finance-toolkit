@@ -2,13 +2,15 @@
 
 The command `categorize` helps you categorize the uncategorized transactions, i.e. those of
 category `unknown/unknown` in the monthly files, one at a time. For each of them, a coding agent,
-[Claude Code](https://code.claude.com/docs), proposes a change of the auto-complete rules of
-`finance-tools.yml`, and you accept it or not. An accepted change is saved at once.
+[Claude Code](https://code.claude.com/docs), proposes a type and a category, and you accept them
+or choose another category. The transaction is categorized in the monthly files at once.
 
-The rules often miss transactions when a bank changes the label of a merchant, e.g. after paying
-with another card or another bank: `STREAMPLUS` becomes `STREAMPL`, `STREAMP` or `Streamplus`. The
-agent links such labels to the existing rules and to the transactions already categorized, and
-proposes to update the expression of a rule, or to add a rule.
+Many expenses come back again and again: a subscription, a shop, a supplier. For those, the agent
+also proposes an auto-complete rule of `finance-tools.yml`, so that the next transactions of the
+merchant are categorized when the command `move` imports them. You save the rule, ask the agent to
+update it, or skip it. The rules often miss transactions when a bank changes the label of a
+merchant, e.g. after paying with another card or another bank: `STREAMPLUS` becomes `STREAMPL`,
+`STREAMP` or `Streamplus`. The agent then proposes to update the expression of the existing rule.
 
 ```sh
 # Categorize the uncategorized transactions of all months
@@ -20,33 +22,70 @@ finance-toolkit categorize --month 2026-11
 
 ## Review
 
-The command shows each uncategorized transaction, the change proposed for it, and all the
-uncategorized transactions that the change categorizes:
+The command shows each uncategorized transaction, and the categorization proposed for it, with
+the transactions of the same label that it categorizes. Once you accept it, the command shows the
+rule proposed for the next transactions, if any, with all the uncategorized transactions that the
+rule categorizes:
 
 ```text
 ---------------
 Uncategorized transaction (3 left):
   2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
 Asking Claude Code (shared: 2 uncategorized transaction(s), 1 categorized label(s), 1 rule(s))...
-Proposal:
-  Action:      update rule 2
-  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
+Categorization:
   Type:        expense
   Category:    leisure/streaming
   Reason:      The label is a truncated Streamplus subscription, like 'CB STREAMPLUS FAMILY
                FACT 051026' in history.csv, categorized by rule 2.
+  Categorizes 1 transaction(s):
+    2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
+Accept the category (y), choose another category (c), give more information (i), skip (s) or quit (q)? [Y/c/i/s/q]:
+Rule, for the next transactions:
+  Action:      update rule 2
+  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
   Categorizes 2 transaction(s):
     2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
     2026-11-20  jdupont-BRS-CHQ  CB Streamplus Family FACT 201126  -12.99
-Apply this change? [y]es, [n]o, [q]uit: y
+Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]:
 Saved: rule 2 updated, 2 transaction(s) categorized.
 ```
 
-- `y` (yes): the change is written into `finance-tools.yml`, and the transactions are categorized
-  in the monthly files.
-- `n` (no): nothing is changed, and the transactions of the proposal are not proposed again until
-  the next run.
-- `q` (quit): the command stops. The changes accepted before are kept.
+First, the categorization:
+
+- `y` (yes), or Enter: accept the type and the category.
+- `c` (choose): choose another category, see [Your Category](#your-category).
+- `i` (information): tell what the transaction is, e.g. `a refund of a dinner by a friend`. The
+  agent proposes a categorization again, with this information.
+- `s` (skip): the transaction is not proposed again until the next run.
+- `q` (quit), or the end of the input: the command stops. The transactions categorized before
+  are kept.
+
+Then, the rule:
+
+- `y` (yes), or Enter: the rule is written into `finance-tools.yml`, and the transactions that it
+  matches are categorized in the monthly files.
+- `u` (update): tell how to change the rule, in your own words, e.g. `only this shop, not the
+  whole chain`, or `mention the other spelling in the description`. The agent proposes the rule
+  again, and you review it again, until you are satisfied. It can also give up the rule, e.g.
+  when you ask for none.
+- `n` (no), or the end of the input: no rule. Only the transactions of the same label are
+  categorized, in the months reviewed. The next transactions of the merchant will be uncategorized
+  again.
+
+The agent proposes no rule for a transaction that does not recur, e.g. a transfer between people,
+a cash withdrawal, or a label made of references only: the transactions of its label are then
+categorized at once.
+
+```text
+Categorization:
+  Type:        transfer
+  Category:    /
+  Reason:      A refund of Jean Dupont: a transfer between people, without category.
+  Categorizes 1 transaction(s):
+    2026-11-28  jdupont-BRS-CHQ  VIR SEPA JEAN DUPONT, REMBOURSEMENT  25.0
+Accept the category (y), choose another category (c), give more information (i), skip (s) or quit (q)? [Y/c/i/s/q]:
+Saved: 1 transaction(s) categorized, without rule.
+```
 
 At the end, the command prints the statistics of the review. If it stopped before the end, e.g.
 when you quit, press Ctrl+C, or Claude Code fails, it also prints the command to continue:
@@ -67,13 +106,17 @@ Run the command 'merge' to update total.csv.
 Finished.
 ```
 
-The action is `update rule N` for a new expression of the rule number N, keeping its type and
-category, or `add rule N` for a new rule, appended at the end of `auto-complete`. A new rule gets
-the reason of the agent as description (`desc`), on several lines if needed, so you can later
-understand why it exists. An update can also change the description of the rule, when the new
-expression makes it incomplete, e.g. to mention another spelling of the merchant: the proposal
-then shows the new description, and the one it replaces. As a description does not fit in a
-one-line rule `{ ... }`, a rule with a description is written in block style:
+At the end, run the command `merge` to update `total.csv`.
+
+## Rules
+
+The action of a rule is `update rule N` for a new expression of the rule number N, keeping its type
+and category, or `add rule N` for a new rule, appended at the end of `auto-complete`. A new rule
+gets a description (`desc`), on several lines if needed, so you can later understand why it
+exists. An update can also change the description of the rule, when the new expression makes it
+incomplete, e.g. to mention another spelling of the merchant: the rule then shows the new
+description, and the one it replaces. As a description does not fit in a one-line rule `{ ... }`,
+a rule with a description is written in block style:
 
 ```yaml
 auto-complete:
@@ -86,13 +129,38 @@ auto-complete:
       'CB LA BONNE PIZZA FACT 121026'.
 ```
 
-At the end, run the command `merge` to update `total.csv`.
+To change a rule, answer `u` with what to change:
 
-## Without Proposal
+```text
+Rule, for the next transactions:
+  Action:      add rule 17
+  Expression:  '.*TRAITEUR.*'
+  Description: A caterer, selling dishes for the dinners at home: groceries rather than meals
+               out.
+  Categorizes 2 transaction(s):
+    2026-11-08  jdupont-BRS-CHQ  CB TRAITEUR DU PARC FACT 081126  -18.6
+    2026-11-16  jdupont-BRS-CHQ  CB TRAITEUR ASIE FACT 161126  -12.4
+Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]: u
+How to update the rule? (shared with Claude Code): only Traiteur du Parc, the other one is a restaurant
+Asking Claude Code to update the rule...
+Rule, for the next transactions:
+  Action:      add rule 17
+  Expression:  '.*TRAITEUR DU PARC.*'
+  Description: Traiteur du Parc is a caterer, selling dishes for the dinners at home: groceries
+               rather than meals out.
+  Categorizes 1 transaction(s):
+    2026-11-08  jdupont-BRS-CHQ  CB TRAITEUR DU PARC FACT 081126  -18.6
+Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]:
+Saved: rule 17 added, 1 transaction(s) categorized.
+```
 
-When the agent finds no change with confidence, it says why, and gives the categories that the
-transaction could have, if any, e.g. for a merchant fitting several categories. You can then choose
-the category yourself, give more information about the transaction, or skip it:
+## Your Category
+
+When the agent cannot categorize a transaction with confidence, it says why, and gives the
+categories that the transaction could have, if any, e.g. for a merchant fitting several
+categories. You can then choose the category yourself, give more information about the
+transaction, or skip it (`s`, or Enter). You can also choose another category than the one
+proposed (`c`):
 
 ```text
 ---------------
@@ -112,29 +180,30 @@ Categories proposed by Claude Code:
 Category [1-2, a name, ? to list them, Enter to go back]: 2
 Why this category? (shared with Claude Code, for the description of the rule): dishes for our dinners at home, like groceries
 Asking Claude Code again, with your answer (shared: 1 uncategorized transaction(s), 0 categorized label(s), 0 rule(s))...
-Proposal:
-  Action:      add rule 17
-  Expression:  '.*TRAITEUR DU PARC.*'
+Categorization:
   Type:        expense
   Category:    food/supermarket
+  Reason:      Traiteur du Parc is a caterer. Its dishes are for the dinners at home, so they
+               are groceries rather than meals out.
+  Categorizes 1 transaction(s):
+    2026-11-08  jdupont-BRS-CHQ  CB TRAITEUR DU PARC FACT 081126  -18.6
+Rule, for the next transactions:
+  Action:      add rule 17
+  Expression:  '.*TRAITEUR DU PARC.*'
   Description: Traiteur du Parc is a caterer. Its dishes are for the dinners at home, so they
                are groceries rather than meals out.
   Categorizes 1 transaction(s):
     2026-11-08  jdupont-BRS-CHQ  CB TRAITEUR DU PARC FACT 081126  -18.6
-Apply this change? [y]es, [n]o, [q]uit: y
+Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]:
 Saved: rule 17 added, 1 transaction(s) categorized.
 ```
 
-- `c` (choose): the command lists the categories proposed by the agent, with their descriptions.
-  Type the number of one of them, or the name of any category of `finance-tools.yml` (`?` lists
-  them all), then explain your choice in a few words. The agent proposes a change giving this
-  category, and writes the description of the rule from your explanation, merged with what it
-  knows of the merchant, and with the description of the rule when it updates one. A change
-  giving another category is rejected.
-- `i` (information): tell what the transaction is, e.g. `a refund of a dinner by a friend`. The
-  agent proposes a change again, with this information, or none.
-- `s` (skip), or Enter: the transaction is not proposed again until the next run.
-- `q` (quit), or the end of the input: the command stops.
+The command lists the categories proposed by the agent, with their descriptions. Type the number
+of one of them, or the name of any category of `finance-tools.yml` (`?` lists them all), then
+explain your choice in a few words. The agent categorizes the transaction with this category, so
+you do not have to accept it again, and writes the description of the rule from your explanation,
+merged with what it knows of the merchant, and with the description of the rule when it updates
+one. A categorization giving another category is rejected.
 
 You can answer again after the next answer of the agent, e.g. give more information after
 choosing the category: the agent gets all your answers for the transaction.
@@ -147,7 +216,7 @@ now. Answer `n` or press Enter to postpone it, e.g. when you have no time for th
 ```text
 ---------------
 3 uncategorized transaction(s) (2026-11).
-Categorize them now with Claude Code, reviewing each change? [y/N]: n
+Categorize them now with Claude Code, reviewing each one? [y/N]: n
 Postponed. To categorize them later, run: finance-toolkit categorize --month 2026-11
 ```
 
@@ -168,21 +237,29 @@ script: it then only prints the command to run.
    - `rules.csv`: the similar rules, with their descriptions.
    - `categories.csv`: the categories, with their descriptions, see [Categories](#categories).
 
-   It proposes one change, or none. It cannot run commands, edit files, or access the web.
-3. The command checks the change against all the transactions, and rejects it if it:
+   It proposes a type and a category, and a rule if the merchant recurs, or nothing. It cannot
+   run commands, edit files, or access the web.
+3. The command checks the categorization, and rejects it if it uses an unknown category or type,
+   if it is an expense without category, or if its category is not the one you chose. The agent
+   can then propose another categorization, once.
+4. You review the categorization, see [Review](#review). Without a valid one, you can choose the
+   category, or give more information: the agent then proposes a categorization again, see
+   [Your Category](#your-category).
+5. The command checks the rule against all the transactions, and rejects it if it:
+   - does not match the transaction, or does not give it the type and the category accepted,
    - changes the category of a transaction: the one given by the rule matching it, even if the
-     transaction is still uncategorized, or the one given by hand,
+     transaction is still uncategorized, or the one given by hand, including without rule in
+     this review,
    - categorizes no uncategorized transaction,
    - matches any label, e.g. `.*` or `.+`,
-   - uses an unknown category or type, or an invalid regular expression.
+   - uses an invalid regular expression.
 
-   The agent can then propose another change, once.
-4. You review the change, and the transactions that it categorizes. Without a valid proposal,
-   you can choose the category, or give more information: the agent then proposes a change
-   again, see [Without Proposal](#without-proposal).
-5. An accepted change is written into `finance-tools.yml`, keeping the formatting and the comments
-   of the file, and the transactions are categorized in the monthly files. The other transactions
-   are not changed.
+   The agent then gets the reason, and can propose another rule, once. Otherwise, there is no
+   rule.
+6. You review the rule: save it, update it, or not, see [Rules](#rules). A rule saved is written
+   into `finance-tools.yml`, keeping the formatting and the comments of the file.
+7. The transactions are categorized in the monthly files: those of the same label, or those that
+   the rule matches. The other transactions are not changed.
 
 To review or revert the changes later, keep your finance folder in a Git repository.
 
@@ -191,7 +268,7 @@ To review or revert the changes later, keep your finance folder in a Git reposit
 The agent chooses the category of a merchant from the descriptions of the categories, declared in
 `finance-tools.yml`. Without a description, it knows only the name of a category, and cannot
 choose between similar ones, e.g. whether a bakery is a restaurant or a food shop: it then
-proposes no change. Describe what each category contains, and what it does not:
+proposes no categorization. Describe what each category contains, and what it does not:
 
 ```yaml
 categories:
@@ -239,8 +316,8 @@ categorize, selected beforehand:
   the downloaded files; the labels, types, categories and numbers of transactions of the
   categorized ones; and all the categories, with their descriptions. It does not share the
   accounts.
-- When you choose a category or give more information, it shares what you type, with the same
-  files.
+- When you choose a category, give more information, or ask to update a rule, it shares what you
+  type, with the same files.
 
-Every change is still checked against all the transactions, shared or not. When a change is
-rejected, the agent gets the reason, with one of the labels whose category the change alters.
+Every rule is still checked against all the transactions, shared or not. When a rule is
+rejected, the agent gets the reason, with one of the labels whose category the rule alters.

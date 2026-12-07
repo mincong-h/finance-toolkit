@@ -41,8 +41,8 @@ Usage:
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
-  categorize          Categorize the uncategorized transactions one by one: review the changes of
-                      the auto-complete rules proposed by Claude Code. See docs/categorize.md.
+  categorize          Categorize the uncategorized transactions one by one with Claude Code, and
+                      save the recurring ones as auto-complete rules. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.
@@ -171,9 +171,10 @@ finance-toolkit move --month 2026-11
 
 The transactions that no auto-complete rule matches are imported with the category
 `unknown/unknown`. To categorize them, the command `categorize` asks a coding agent, Claude Code,
-to propose a change of the auto-complete rules for each of them, and you accept it or not. The
-command `move` offers to run it when it imports uncategorized transactions. See
-[Categorize](docs/categorize.md).
+to propose a category for each of them, and you accept it or choose another one. For a recurring
+merchant, it also proposes an auto-complete rule, so that its next transactions are categorized at
+import: you save the rule, ask Claude Code to update it, or skip it. The command `move` offers to
+run `categorize` when it imports uncategorized transactions. See [Categorize](docs/categorize.md).
 
 ```sh
 finance-toolkit categorize
