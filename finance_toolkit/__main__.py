@@ -4,7 +4,7 @@ finance situation by collecting data from different companies.
 
 Usage:
   finance-toolkit [options] (cat|categories) [<prefix>]
-  finance-toolkit [options] categorize [--month YYYY-MM] [--dry-run]
+  finance-toolkit [options] categorize [--month YYYY-MM]
   finance-toolkit [options] convert
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
@@ -13,8 +13,8 @@ Usage:
 
 Arguments:
   cat|categories      Print all categories, or categories starting with the given prefix.
-  categorize          Categorize the uncategorized transactions: improve the auto-complete rules
-                      with Claude Code, then apply them. See docs/categorize.md.
+  categorize          Categorize the uncategorized transactions one by one: review the changes of
+                      the auto-complete rules proposed by Claude Code. See docs/categorize.md.
   move                Import data from $HOME/Downloads directory.
   convert             Convert data from one currency to another based on the exchange rates. The
                       base currency is euro (EUR) and cannot be changed for now.
@@ -25,7 +25,6 @@ Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
   -m --month YYYY-MM       Only handle the transactions of the given month, e.g. 2026-11. With
                            'move', balances and exchange rates are moved for all dates.
-  -n --dry-run             With 'categorize', print the changes of the rules without applying them.
   -X --debug               Enable debugging logs. Default: false.
   --version                Print the version and the Git commit of the code being run.
 
@@ -103,7 +102,7 @@ def run(args, cfg, month):
         for c in cfg.categories(lambda s: s.startswith(prefix)):
             print(c)
     elif args["categorize"]:
-        categorize(cfg, None if month is None else {month}, dry_run=args["--dry-run"])
+        categorize(cfg, None if month is None else {month})
     elif args["merge"]:
         merge(cfg)
     elif args["move"]:

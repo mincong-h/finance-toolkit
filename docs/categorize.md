@@ -1,14 +1,14 @@
 # Categorize
 
-The command `categorize` categorizes the uncategorized transactions, i.e. those of category
-`unknown/unknown` in the monthly files: it asks a coding agent, [Claude
-Code](https://code.claude.com/docs), to improve the auto-complete rules of `finance-tools.yml`,
-then applies them.
+The command `categorize` helps you categorize the uncategorized transactions, i.e. those of
+category `unknown/unknown` in the monthly files, one at a time. For each of them, a coding agent,
+[Claude Code](https://code.claude.com/docs), proposes a change of the auto-complete rules of
+`finance-tools.yml`, and you accept it or not. An accepted change is saved at once.
 
 The rules often miss transactions when a bank changes the label of a merchant, e.g. after paying
-with another card or another bank: `STREAMPLUS` becomes `STREAMPL`, `STREAMP` or `Streamplus`. The agent
-links such labels to the existing rules and to the transactions already categorized, and updates
-the expressions of the rules, or adds new ones.
+with another card or another bank: `STREAMPLUS` becomes `STREAMPL`, `STREAMP` or `Streamplus`. The
+agent links such labels to the existing rules and to the transactions already categorized, and
+proposes to update the expression of a rule, or to add a rule.
 
 ```sh
 # Categorize the uncategorized transactions of all months
@@ -16,50 +16,109 @@ finance-toolkit categorize
 
 # Only those of November 2026
 finance-toolkit categorize --month 2026-11
-
-# Print the changes of the rules, without applying them
-finance-toolkit categorize --dry-run
 ```
+
+## Review
+
+The command shows each uncategorized transaction, the change proposed for it, and all the
+uncategorized transactions that the change categorizes:
+
+```text
+---------------
+Uncategorized transaction (3 left):
+  2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
+Asking Claude Code...
+Proposal:
+  Action:      update rule 2
+  Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
+  Type:        expense
+  Category:    leisure/streaming
+  Reason:      The label is a truncated Streamplus subscription, like 'CB STREAMPLUS FAMILY
+               FACT 051026' in history.csv, categorized by rule 2.
+  Categorizes 2 transaction(s):
+    2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
+    2026-11-20  jdupont-BRS-CHQ  CB Streamplus Family FACT 201126  -12.99
+Apply this change? [y]es, [n]o, [q]uit: y
+Saved: rule 2 updated, 2 transaction(s) categorized.
+```
+
+- `y` (yes): the change is written into `finance-tools.yml`, and the transactions are categorized
+  in the monthly files.
+- `n` (no): nothing is changed, and the transactions of the proposal are not proposed again until
+  the next run.
+- `q` (quit): the command stops. The changes accepted before are kept.
+
+The action is `update rule N` for a new expression of the rule number N, keeping its type and
+category, or `add rule N` for a new rule, appended at the end of `auto-complete`. A new rule gets
+the reason of the agent as description (`desc`), on several lines if needed, so you can later
+understand why it exists. As a description does not fit in a one-line rule `{ ... }`, a new rule
+is written in block style:
+
+```yaml
+auto-complete:
+  - { type: expense, cat: leisure/streaming, expr: '(?i).*STREAMPL.*' }
+  - type: expense
+    cat: food/restaurant
+    expr: '.*LA BONNE PIZZA.*'
+    desc: |-
+      La Bonne Pizza is a pizzeria, categorized by hand as a restaurant in October:
+      'CB LA BONNE PIZZA FACT 121026'.
+```
+
+When the agent finds no change with confidence, e.g. for a transfer between people, it says why,
+and the command goes to the next transaction. Then run the command `merge` to update `total.csv`.
+
+## After `move`
+
+When the command `move` imports uncategorized transactions, it asks whether to categorize them
+now. Answer `n` or press Enter to postpone it, e.g. when you have no time for the review:
+
+```text
+---------------
+3 uncategorized transaction(s) (2026-11).
+Categorize them now with Claude Code, reviewing each change? [y/N]: n
+Postponed. To categorize them later, run: finance-toolkit categorize --month 2026-11
+```
+
+It does not ask if Claude Code is not found, nor if the input is not a terminal, e.g. in a
+script: it then only prints the command to run.
 
 ## How It Works
 
 1. The command collects the uncategorized transactions of the monthly files. Those that a rule
    matches, e.g. a rule added by hand since their import, are categorized without the agent.
-2. The agent gets, in a temporary directory that it can only read:
-   - `uncategorized.csv`: the other uncategorized transactions, with the details given by the bank
-     in the files of the download directory, if any (e.g. the category of the bank, or a simplified
+2. For each other transaction, the agent gets, in a temporary directory that it can only read:
+   - `uncategorized.csv`: the uncategorized transactions, with the details given by the bank in
+     the files of the download directory, if any (e.g. the category of the bank, or a simplified
      label of the merchant).
    - `history.csv`: the labels of the categorized transactions, with their type, category,
      accounts, and the rule categorizing them, if any.
-   - `rules.csv` and `categories.txt`: the rules and the categories.
+   - `rules.csv` and `categories.txt`: the rules, with their descriptions, and the categories.
 
-   It proposes to update the expression of rules, or to add rules. It cannot run commands, edit
-   files, or access the web.
-3. The command checks each change against all the transactions, and rejects those which:
-   - change the category of a categorized transaction, given by a rule or by hand,
-   - categorize no uncategorized transaction,
-   - use an unknown category or type, or an invalid regular expression.
-4. It writes the accepted changes into `finance-tools.yml`: an updated rule gets its new
-   expression, and the new rules are appended at the end of `auto-complete`, in the style of the
-   last rule. The formatting and the comments of the file are kept.
-5. It categorizes the uncategorized transactions with the rules, in the monthly files. The other
-   transactions are not changed. Then run the command `merge` to update `total.csv`.
+   It proposes one change, or none. It cannot run commands, edit files, or access the web.
+3. The command checks the change against all the transactions, and rejects it if it:
+   - changes the category of a categorized transaction, given by a rule or by hand,
+   - categorizes no uncategorized transaction,
+   - uses an unknown category or type, or an invalid regular expression.
 
-Running the command again changes nothing more, unless the agent finds new changes. To review or
-revert the changes, keep your finance folder in a Git repository.
+   The agent can then propose another change, once.
+4. You review the change, and the transactions that it categorizes.
+5. An accepted change is written into `finance-tools.yml`, keeping the formatting and the comments
+   of the file, and the transactions are categorized in the monthly files. The other transactions
+   are not changed.
+
+To review or revert the changes later, keep your finance folder in a Git repository.
 
 ## Setup
 
 Install [Claude Code](https://code.claude.com/docs) and log in, so that the command `claude` is
-available. The command runs it in print mode (`claude --print`), which can take a few minutes.
+available. The command runs it in print mode (`claude --print`): each proposal takes a few
+seconds to a minute.
 
-To run it at the end of the command `move`, for the months of the transactions moved, and to set
-the path of Claude Code, add the following section to `finance-tools.yml`:
+To set the path of Claude Code, add the following section to `finance-tools.yml`:
 
 ```yaml
 categorize:
-  # Run the command `categorize` at the end of the command `move`. Default: false.
-  after-move: true
   # The executable of Claude Code. Default: claude.
   command: /usr/local/bin/claude
 ```

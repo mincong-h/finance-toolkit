@@ -15,7 +15,7 @@ from .account import (
     OctoberAccount,
 )
 from .bnp import BnpAccount
-from .categorize import categorize
+from .categorize import offer_to_categorize
 from .boursorama import BoursoramaAccount
 from .caisse_epargne import CaisseEpargneAccount
 from .fortuneo import FortuneoAccount
@@ -299,8 +299,8 @@ def move(cfg: Configuration, month: Optional[str] = None):
         transactions of other months are skipped. Balances and exchange rates are not filtered.
         Default: all months are moved.
 
-    If enabled in the configuration ("categorize.after-move"), the uncategorized transactions of
-    the months moved are then categorized, see `categorize()`.
+    If transactions of the months moved are uncategorized, the user is asked whether to
+    categorize them now with Claude Code, see `offer_to_categorize()`.
     """
     paths = [child for child in cfg.download_dir.iterdir() if child.is_file()]
     summary = Summary(cfg)
@@ -315,15 +315,13 @@ def move(cfg: Configuration, month: Optional[str] = None):
             factory.new_exchange_rate_pipeline().run(path, summary)
     print(summary)
 
-    if cfg.categorize_cfg.after_move:
-        # The monthly transaction files are in folders named by month, e.g. "2026-11"
-        months = {
-            t.parent.name
-            for t in summary.targets
-            if re.fullmatch(r"\d{4}-\d{2}", t.parent.name)
-        }
-        if months:
-            categorize(cfg, months)
+    # The monthly transaction files are in folders named by month, e.g. "2026-11"
+    months = {
+        t.parent.name
+        for t in summary.targets
+        if re.fullmatch(r"\d{4}-\d{2}", t.parent.name)
+    }
+    offer_to_categorize(cfg, months)
 
 
 def convert(cfg: Configuration):

@@ -59,6 +59,15 @@ Date,USD,CNY
 
 
 @pytest.fixture(autouse=True)
+def no_agent(monkeypatch):
+    """Claude Code is not found by default, even if installed: the command `move` does not offer
+    to categorize the transactions with it."""
+    monkeypatch.setattr(
+        "finance_toolkit.categorize.agent_available", lambda command: False
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_warnings(recwarn):
     """Fail on warning."""
 

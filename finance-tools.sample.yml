@@ -112,13 +112,12 @@ auto-complete:
 
 # Categorize
 # ----------
-# Optional configuration of the command `categorize`, improving the auto-complete
-# rules with Claude Code to categorize the uncategorized transactions. See
-# docs/categorize.md.
+# Optional configuration of the command `categorize`, which categorizes the
+# uncategorized transactions with the changes of the auto-complete rules proposed by
+# Claude Code. See docs/categorize.md.
 #
 # categorize:
-#   after-move: true  # run it at the end of the command `move`, default: false
-#   command: claude   # the executable of Claude Code, default: claude
+#   command: claude  # the executable of Claude Code, default: claude
 
 # Download Directory
 # ------------------

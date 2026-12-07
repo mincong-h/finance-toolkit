@@ -51,6 +51,8 @@ class TxCompletion:
     tx_type: str
     main_category: str
     sub_category: str
+    # Why the rule exists, optional
+    desc: str = ""
 
     def match(self, label: str):
         return self.regex.match(label)
@@ -75,6 +77,7 @@ class TxCompletion:
             tx_type=pattern["type"],
             main_category=pattern["cat"].split("/")[0],
             sub_category=pattern["cat"].split("/")[1],
+            desc=str(pattern.get("desc") or ""),
         )
 
 
@@ -104,8 +107,6 @@ class ExchangeRateConfig:
 class CategorizeConfig:
     """Configuration of the command `categorize`, see docs/categorize.md."""
 
-    # Run the command `categorize` at the end of the command `move`.
-    after_move: bool = False
     # Executable of Claude Code, the coding agent improving the auto-complete rules.
     command: str = "claude"
 
@@ -113,7 +114,6 @@ class CategorizeConfig:
     def load(raw: Optional[Dict]) -> "CategorizeConfig":
         raw = raw or {}
         return CategorizeConfig(
-            after_move=bool(raw.get("after-move", False)),
             command=os.path.expanduser(str(raw.get("command", "claude"))),
         )
 

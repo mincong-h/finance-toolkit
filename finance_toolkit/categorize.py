@@ -1,14 +1,17 @@
 """Categorize the uncategorized transactions by improving the auto-complete rules with a coding
-agent, see docs/categorize.md.
+agent, one transaction at a time, see docs/categorize.md.
 
-1. Collect the uncategorized transactions (category "unknown/unknown") of the monthly files.
-2. Ask the agent to add or update auto-complete rules for those that no rule matches, from the
-   transactions already categorized, the existing rules, and the details given by the banks in
-   the downloaded files.
-3. Check each change against all the transactions, and reject those changing the category of a
-   categorized transaction, or categorizing no uncategorized transaction.
-4. Write the accepted changes into the configuration file, keeping its formatting and comments.
-5. Apply the rules to the uncategorized transactions of the monthly files.
+1. Collect the uncategorized transactions (category "unknown/unknown") of the monthly files, and
+   categorize those that the existing rules match.
+2. For each other transaction, ask the agent to propose one change of the rules: a new expression
+   for a rule, or a new rule. The agent gets the transactions already categorized, the rules, and
+   the details given by the banks in the downloaded files.
+3. Check the change against all the transactions, and reject it if it changes the category of a
+   categorized transaction, or categorizes no uncategorized transaction. The agent can then
+   propose another change.
+4. Show the change, and the transactions that it categorizes, to the user, who accepts it or not.
+5. Write an accepted change into the configuration file at once, keeping its formatting and
+   comments, and categorize the transactions in the monthly files.
 """
 
 import csv
@@ -16,10 +19,13 @@ import io
 import json
 import logging
 import re
+import shutil
+import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import pandas as pd
 import yaml
@@ -33,6 +39,9 @@ from .pipeline_factory import PipelineFactory
 # Type, main category and sub-category given to a transaction
 Outcome = Tuple[str, str, str]
 
+# Ask a question to the user, and return the answer, like `input()`
+Ask = Callable[[str], str]
+
 STANDARD_COLUMNS = {
     "Date",
     "Label",
@@ -43,6 +52,14 @@ STANDARD_COLUMNS = {
     "SubCategory",
     "Month",
 }
+
+# Proposals asked to the agent for a transaction: a first one, and another one if it is rejected
+ATTEMPTS = 2
+
+# Transactions listed with a proposal, at most
+MAX_LISTED = 10
+
+SEPARATOR = "---------------"
 
 
 class CategorizeError(Exception):
@@ -58,10 +75,11 @@ class Rule:
     """An auto-complete rule: the first rule whose regular expression matches the label of a
     transaction, from its start, gives its type and category."""
 
-    def __init__(self, expr: str, tx_type: str, cat: str):
+    def __init__(self, expr: str, tx_type: str, cat: str, desc: str = ""):
         self.expr = expr
         self.type = tx_type
         self.cat = cat
+        self.desc = desc
         self.regex = re.compile(expr)
 
     @staticmethod
@@ -70,6 +88,7 @@ class Rule:
             completion.regex.pattern,
             completion.tx_type,
             f"{completion.main_category}/{completion.sub_category}",
+            completion.desc,
         )
 
     @property
@@ -89,15 +108,27 @@ def first_match(rules: List[Rule], label: str, start: int = 0) -> Optional[int]:
     return None
 
 
+def description(reason: str, width: int = 80) -> str:
+    """Return the description of a rule, from the reason of its change: printable text, wrapped
+    into lines, keeping the paragraphs."""
+    text = re.sub(r"[^\S\n]", " ", reason)
+    text = "".join(c for c in text if c == "\n" or c.isprintable())
+    paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+    return "\n\n".join(
+        textwrap.fill(p, width, break_long_words=False, break_on_hyphens=False)
+        for p in paragraphs
+    )
+
+
 @dataclass
 class RuleChange:
     """A change of the rules, proposed by the agent: a new rule ("add"), or a new expression for an
-    existing rule ("update")."""
+    existing rule ("update"). The action "none" means no proposal."""
 
     action: str
     expr: str
     reason: str = ""
-    # Number of the rule, starting from 1: of the updated rule, or of the new rule once accepted
+    # Number of the rule, starting from 1: of the updated rule, or of the new rule once checked
     rule: Optional[int] = None
     type: Optional[str] = None
     cat: Optional[str] = None
@@ -119,9 +150,21 @@ class RuleChange:
             cat=raw.get("cat"),
         )
 
+    @property
+    def desc(self) -> str:
+        """The description of a new rule: its reason."""
+        return description(self.reason) if self.action == "add" else ""
+
+    def summary(self) -> str:
+        if self.action == "update":
+            return f"update rule {self.rule}, '{self.expr}'"
+        if self.action == "add":
+            return f"add rule '{self.expr}' ({self.type}, {self.cat})"
+        return f"{self.action} '{self.expr}'"
+
 
 class RuleChecker:
-    """Check the rule changes against the transactions, and keep the rules with the accepted
+    """Check the rule changes against the transactions, and keep the rules with the applied
     changes.
 
     A change is rejected when it changes the outcome of a categorized label: the outcome of the
@@ -143,11 +186,9 @@ class RuleChecker:
         :param uncategorized: the number of uncategorized transactions, by label
         """
         self.rules = list(rules)
-        # Only the existing rules can be updated: the agent does not know the new ones
-        self.initial_count = len(self.rules)
         self.categories = set(categories)
-        self.history = history
-        self.uncategorized = uncategorized
+        self.history = {label: set(o) for label, o in history.items()}
+        self.uncategorized = dict(uncategorized)
         self.labels = sorted(set(history) | set(uncategorized))
         self.first = {label: first_match(self.rules, label) for label in self.labels}
 
@@ -160,9 +201,8 @@ class RuleChecker:
             return "the expression matches any label"
 
         if change.action == "update":
-            if (
-                not isinstance(change.rule, int)
-                or not 1 <= change.rule <= self.initial_count
+            if not isinstance(change.rule, int) or not 1 <= change.rule <= len(
+                self.rules
             ):
                 return f"unknown rule: {change.rule}"
             if self.rules[change.rule - 1].expr == change.expr:
@@ -183,21 +223,26 @@ class RuleChecker:
 
         return f"unknown action: {change.action!r}"
 
-    def check(self, change: RuleChange) -> None:
-        """Check a change: set its error if it is rejected, otherwise apply it to the rules."""
+    def evaluate(
+        self, change: RuleChange
+    ) -> Optional[Tuple[List[Rule], Dict[str, Optional[int]], List[str]]]:
+        """Evaluate a change, without applying it. Set its error if it is rejected. Otherwise, set
+        its rule number and its number of categorized transactions, and return the rules with the
+        change, the first rule matching each label, and the uncategorized labels categorized.
+        """
         change.error = self.check_fields(change)
         if change.error:
-            return
+            return None
 
         if change.action == "add":
-            new = Rule(change.expr, change.type, change.cat)
+            new = Rule(change.expr, change.type, change.cat, change.desc)
             i = len(self.rules)
             rules = self.rules + [new]
         else:
             i = change.rule - 1
             old = self.rules[i]
             change.old_expr, change.type, change.cat = old.expr, old.type, old.cat
-            new = Rule(change.expr, old.type, old.cat)
+            new = Rule(change.expr, old.type, old.cat, old.desc)
             rules = list(self.rules)
             rules[i] = new
 
@@ -228,19 +273,44 @@ class RuleChecker:
                 f"it changes the category of {len(broken)} categorized label(s),"
                 f" e.g. {broken[0]!r}"
             )
-            return
+            return None
 
-        change.categorized = sum(
-            self.uncategorized[label]
+        categorized = [
+            label
             for label in changed
             if label in self.uncategorized and self.first[label] is None
-        )
+        ]
+        change.categorized = sum(self.uncategorized[label] for label in categorized)
         if change.categorized == 0:
             change.error = "it categorizes no uncategorized transaction"
-            return
+            return None
 
-        self.rules, self.first = rules, first
         change.rule = i + 1
+        return rules, first, categorized
+
+    def check(self, change: RuleChange) -> List[str]:
+        """Check a change, without applying it: set its error if it is rejected.
+
+        :return: the uncategorized labels that the change categorizes, if it is accepted
+        """
+        result = self.evaluate(change)
+        return [] if result is None else result[2]
+
+    def apply(self, change: RuleChange) -> List[str]:
+        """Apply an accepted change to the rules. The labels that it categorizes are then checked
+        like the other categorized labels.
+
+        :return: the uncategorized labels that the change categorizes
+        """
+        result = self.evaluate(change)
+        if result is None:
+            raise CategorizeError(f"cannot apply a rejected change: {change.error}")
+        self.rules, self.first, labels = result
+        outcome = self.rules[change.rule - 1].outcome
+        for label in labels:
+            self.history.setdefault(label, set()).add(outcome)
+            del self.uncategorized[label]
+        return labels
 
 
 # ---------------------------------------------------------------------------------------------
@@ -278,6 +348,15 @@ def is_uncategorized(tx: DataFrame) -> pd.Series:
     return (tx["MainCategory"] == UNKNOWN_CATEGORY) & (
         tx["SubCategory"] == UNKNOWN_CATEGORY
     )
+
+
+def in_months(tx: DataFrame, months: Optional[Set[str]]) -> pd.Series:
+    return tx["Month"].isin(months) if months is not None else pd.Series(True, tx.index)
+
+
+def period(months: Iterable[str]) -> str:
+    months = sorted(months)
+    return months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}"
 
 
 def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], str]:
@@ -341,9 +420,10 @@ def to_amount(value: str) -> Optional[float]:
 # ---------------------------------------------------------------------------------------------
 
 PROMPT = """\
-You improve the auto-complete rules of Finance Toolkit, a personal finance tool, so that they \
-categorize the uncategorized transactions of `uncategorized.csv`. Work only with the files of the \
-current directory, and do not ask questions.
+You help categorize the transactions of Finance Toolkit, a personal finance tool, by improving \
+its auto-complete rules: propose one change of the rules categorizing the uncategorized \
+transaction given at the end. Work only with the files of the current directory, and do not ask \
+questions.
 
 How the rules work: the expression (`Expr`) of a rule is a Python regular expression, matched \
 against the label of a transaction with `re.match`: from the start of the label, and case \
@@ -352,90 +432,103 @@ number (`Rule`), gives the type (`Type`) and the category (`Category`, as `main/
 transaction.
 
 Files:
-- `uncategorized.csv`: the transactions that no rule matches, with the details given by the bank \
-in the downloaded file, if any (`Details`), such as a simplified label or the category of the bank.
+- `uncategorized.csv`: the uncategorized transactions, that no rule matches, with the details \
+given by the bank in the downloaded file, if any (`Details`), such as a simplified label or the \
+category of the bank.
 - `history.csv`: the labels of the categorized transactions, with their type, their category, \
 their number of transactions, their accounts, and the number of the rule categorizing them \
 (`Rule`, empty when categorized by hand).
-- `rules.csv`: the rules.
+- `rules.csv`: the rules, with their description, if any.
 - `categories.txt`: the valid categories.
 
-Find the uncategorized transactions that you can categorize with confidence, from:
-1. An existing rule missing their label, e.g. because another bank or card spells or truncates \
+Find the change from:
+1. An existing rule missing the label, e.g. because another bank or card spells or truncates \
 the name of the merchant differently, such as "STREAMPL" or "Streamplus" instead of \
-"STREAMPLUS": update its expression to match them too, e.g. with an alternation or `(?i)`.
-2. Similar labels in `history.csv` categorized by hand, or several uncategorized transactions of \
-the same merchant: add a rule.
+"STREAMPLUS": update its expression (action "update") to match the label too, e.g. with an \
+alternation or `(?i)`.
+2. Similar labels in `history.csv` categorized by hand, or other uncategorized transactions of the \
+same merchant: add a rule (action "add") matching them too.
 3. The details given by the bank, to identify the merchant or confirm its category.
 
 Constraints:
 - Use only the categories of `categories.txt`, and the types expense, income, transfer, tax and \
 credit. A type other than expense can have no category: `/`.
 - An updated expression must still match all the labels that the rule matches now, and no label \
-categorized differently in `history.csv`. The changes are checked: a change altering the \
-category of a categorized transaction is rejected.
+categorized differently in `history.csv`. The change is checked: a change altering the category \
+of a categorized transaction is rejected.
 - Keep the expressions specific to a merchant, like the existing ones, e.g. `.*VIDEOCLUB.*`: never \
 match only generic words such as "CB", "CARTE", "PRLV", "SEPA", "VIR", "FACT", a city, a date or \
 a reference.
-- Prefer updating the rule of a merchant to adding another rule for it, and cover all the \
-transactions of a merchant with one rule.
+- Prefer updating the rule of a merchant to adding another rule for it.
 - Leave uncategorized the transactions without a clear merchant or category, e.g. transfers \
 between people, cash withdrawals, or labels made of references only.
 
-Return the changes, each with its reason quoting the evidence, e.g. a label of `history.csv`. \
-Return no change if no transaction can be categorized with confidence.
+The change is checked against all the transactions, then reviewed by the user. In `reason`, \
+explain it in one to three sentences, quoting the evidence, e.g. a label of `history.csv`. The \
+reason of a new rule is saved as its description: describe the merchant, and why it has this \
+category. If the transaction cannot be categorized with confidence, return the action "none", \
+with the reason.
 """
 
 SCHEMA = {
     "type": "object",
     "properties": {
-        "changes": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["add", "update"]},
-                    "rule": {
-                        "type": "integer",
-                        "description": "For 'update' only: the number of the rule (Rule).",
-                    },
-                    "expr": {
-                        "type": "string",
-                        "description": "The regular expression, the new one for 'update'.",
-                    },
-                    "type": {
-                        "type": "string",
-                        "enum": sorted(TxType.values()),
-                        "description": "For 'add' only: the type of the transactions.",
-                    },
-                    "cat": {
-                        "type": "string",
-                        "description": "For 'add' only: a category of categories.txt, or '/'.",
-                    },
-                    "reason": {"type": "string"},
-                },
-                "required": ["action", "expr", "reason"],
-                "additionalProperties": False,
-            },
-        }
+        "action": {"type": "string", "enum": ["add", "update", "none"]},
+        "rule": {
+            "type": "integer",
+            "description": "For 'update' only: the number of the rule (Rule).",
+        },
+        "expr": {
+            "type": "string",
+            "description": "The regular expression, the new one for 'update'.",
+        },
+        "type": {
+            "type": "string",
+            "enum": sorted(TxType.values()),
+            "description": "For 'add' only: the type of the transactions.",
+        },
+        "cat": {
+            "type": "string",
+            "description": "For 'add' only: a category of categories.txt, or '/'.",
+        },
+        "reason": {"type": "string"},
     },
-    "required": ["changes"],
+    "required": ["action", "reason"],
     "additionalProperties": False,
 }
+
+
+def prompt(tx_id: int, rejected: Optional[RuleChange] = None) -> str:
+    """Return the prompt asking a change for the uncategorized transaction of the given id."""
+    text = (
+        PROMPT
+        + f"\nThe transaction to categorize: Id {tx_id} of `uncategorized.csv`.\n"
+    )
+    if rejected is not None:
+        text += (
+            f"\nYour previous proposal is rejected: {rejected.summary()}: {rejected.error}."
+            " Propose another change, or none.\n"
+        )
+    return text
 
 
 def write_workspace(
     directory: Path,
     uncategorized: DataFrame,
-    categorized: DataFrame,
+    tx: DataFrame,
     checker: RuleChecker,
     categories: List[str],
 ) -> None:
-    """Write the files read by the agent."""
+    """Write the files read by the agent.
+
+    :param uncategorized: the uncategorized transactions, with their id and details
+    :param tx: all the transactions
+    """
     uncategorized[["Id", "Account", "Date", "Label", "Amount", "Details"]].to_csv(
         directory / "uncategorized.csv", index=False
     )
 
+    categorized = tx[~is_uncategorized(tx)]
     history = (
         categorized.assign(
             Category=categorized["MainCategory"] + "/" + categorized["SubCategory"]
@@ -459,10 +552,16 @@ def write_workspace(
             "Expr": [r.expr for r in checker.rules],
             "Type": [r.type for r in checker.rules],
             "Category": [r.cat for r in checker.rules],
+            "Description": [r.desc for r in checker.rules],
         }
     ).to_csv(directory / "rules.csv", index=False)
 
     (directory / "categories.txt").write_text("".join(f"{c}\n" for c in categories))
+
+
+def agent_available(command: str) -> bool:
+    """Whether the executable of the agent is found."""
+    return shutil.which(command) is not None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -491,6 +590,9 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
     """Apply the accepted changes to the YAML content of the configuration file, keeping its
     formatting and comments: an updated rule gets a new expression, and the new rules are
     appended in the style of the last rule.
+
+    A new rule with a description is written in block style, the description being a literal
+    block scalar: it can span several lines.
     """
     root = yaml.compose(text)
     entry = next((kv for kv in root.value if kv[0].value == "auto-complete"), None)
@@ -530,6 +632,7 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
             raise CategorizeError(f"unsupported format of the rules: {prefix!r}")
 
         lines = []
+        indent = " " * len(prefix)
         for change in new_rules:
             values = {
                 "expr": quote(change.expr),
@@ -540,13 +643,23 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
                 k for k in values if k not in keys
             ]
             fields = [f"{k}: {values[k]}" for k in order]
-            if flow:
+            if flow and not change.desc:
                 item = ", ".join(fields)
                 lines.append(
                     prefix + ("{ " + item + " }" if spaced else "{" + item + "}")
                 )
-            else:
-                lines.append(prefix + ("\n" + " " * len(prefix)).join(fields))
+                continue
+            if change.desc:
+                fields.append(
+                    "desc: |-"
+                    + "".join(
+                        "\n" + (indent + "  " + line if line else "")
+                        for line in change.desc.split("\n")
+                    )
+                )
+            lines.append(prefix + ("\n" + indent).join(fields))
+        # The end mark of a block scalar is after its line breaks, and blank lines
+        end = len(text[:end].rstrip())
         eol = text.find("\n", end)
         eol = len(text) if eol == -1 else eol
         edits.append((eol, eol, "".join("\n" + line for line in lines)))
@@ -566,9 +679,10 @@ def write_rules(path: Path, changes: List[RuleChange]) -> None:
         if change.action == "update":
             expected[change.rule - 1]["expr"] = change.expr
         else:
-            expected.append(
-                {"expr": change.expr, "type": change.type, "cat": change.cat}
-            )
+            rule = {"expr": change.expr, "type": change.type, "cat": change.cat}
+            if change.desc:
+                rule["desc"] = change.desc
+            expected.append(rule)
 
     new_text = update_rules_text(text, changes)
     new = yaml.safe_load(new_text)
@@ -585,9 +699,7 @@ def write_rules(path: Path, changes: List[RuleChange]) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def apply_rules(
-    paths: List[Path], rules: List[Rule], dry_run: bool = False
-) -> Dict[Path, int]:
+def apply_rules(paths: List[Path], rules: List[Rule]) -> Dict[Path, int]:
     """Categorize the uncategorized transactions of the monthly files with the rules. The other
     transactions, and the formatting of the files, are kept as they are.
 
@@ -623,11 +735,79 @@ def apply_rules(
 
         if count:
             counts[path] = count
-            if not dry_run:
-                newline = "\r\n" if "\r\n" in content else "\n"
-                with path.open("w", newline="") as f:
-                    csv.writer(f, lineterminator=newline).writerows(rows)
+            newline = "\r\n" if "\r\n" in content else "\n"
+            with path.open("w", newline="") as f:
+                csv.writer(f, lineterminator=newline).writerows(rows)
     return counts
+
+
+def add_counts(total: Dict[Path, int], counts: Dict[Path, int]) -> None:
+    for path, count in counts.items():
+        total[path] = total.get(path, 0) + count
+
+
+# ---------------------------------------------------------------------------------------------
+# User interface
+# ---------------------------------------------------------------------------------------------
+
+
+def interactive() -> bool:
+    """Whether the user can answer questions: the standard input is a terminal."""
+    return sys.stdin.isatty()
+
+
+def choose(ask: Ask, question: str, answers: Dict[str, str], end: str) -> str:
+    """Ask a question until the answer is a key of the given answers, and return its value.
+
+    :param end: the value returned at the end of the input
+    """
+    while True:
+        try:
+            answer = ask(question).strip().lower()
+        except EOFError:
+            print()
+            return end
+        if answer in answers:
+            return answers[answer]
+
+
+def format_tx(row: pd.Series) -> str:
+    return f"{row['Date']}  {row['Account']}  {row['Label']}  {row['Amount']}"
+
+
+def format_field(name: str, value: str) -> str:
+    """Format a field of a proposal, its value on one or several lines."""
+    head = f"  {name + ':':<13}"
+    lines = value.split("\n") or [""]
+    return "\n".join(
+        [head + lines[0]] + [(" " * len(head) + line).rstrip() for line in lines[1:]]
+    )
+
+
+def format_proposal(change: RuleChange, rows: DataFrame) -> str:
+    """Format a proposed change, with the transactions that it categorizes."""
+    if change.action == "update":
+        fields = [
+            ("Action", f"update rule {change.rule}"),
+            ("Expression", f"'{change.old_expr}' -> '{change.expr}'"),
+        ]
+    else:
+        fields = [
+            ("Action", f"add rule {change.rule}"),
+            ("Expression", f"'{change.expr}'"),
+        ]
+    fields += [("Type", change.type), ("Category", change.cat)]
+    if change.action == "add":
+        fields.append(("Description", change.desc))
+    else:
+        fields.append(("Reason", description(change.reason)))
+
+    lines = ["Proposal:"] + [format_field(name, value) for name, value in fields]
+    lines.append(f"  Categorizes {change.categorized} transaction(s):")
+    lines += [f"    {format_tx(row)}" for _, row in rows.head(MAX_LISTED).iterrows()]
+    if len(rows) > MAX_LISTED:
+        lines.append(f"    ... and {len(rows) - MAX_LISTED} more.")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -635,118 +815,264 @@ def apply_rules(
 # ---------------------------------------------------------------------------------------------
 
 
-def format_change(change: RuleChange) -> str:
-    if change.error:
-        target = f"rule {change.rule}" if change.action == "update" else "new rule"
-        text = f"x Rejected ({target}): '{change.expr}': {change.error}."
-    elif change.action == "update":
-        text = (
-            f"~ Rule {change.rule}: '{change.old_expr}' -> '{change.expr}'"
-            f" ({change.type}, {change.cat}): {change.categorized} transaction(s)."
+class Review:
+    """The review of the changes proposed by the agent, one uncategorized transaction at a time."""
+
+    def __init__(
+        self,
+        cfg: Configuration,
+        months: Optional[Set[str]],
+        tx: DataFrame,
+        agent,
+        ask: Ask,
+    ):
+        """
+        :param tx: all the transactions, with those of the months already categorized by the
+            existing rules
+        """
+        self.cfg = cfg
+        self.months = months
+        self.tx = tx
+        self.agent = agent
+        self.ask = ask
+        self.in_scope = in_months(tx, months)
+
+        uncategorized = tx[self.in_scope & is_uncategorized(tx)]
+        details = download_details(cfg) if not uncategorized.empty else {}
+        self.queue = (
+            uncategorized.sort_values("Date", kind="stable")
+            .assign(
+                Id=range(1, len(uncategorized) + 1),
+                Details=lambda df: [
+                    details.get((a, d, lb, to_amount(m)), "")
+                    for a, d, lb, m in df[
+                        ["Account", "Date", "Label", "Amount"]
+                    ].itertuples(index=False)
+                ],
+            )
+            .reset_index(drop=True)
         )
-    else:
-        text = (
-            f"+ Rule {change.rule}: '{change.expr}' -> {change.type}, {change.cat}:"
-            f" {change.categorized} transaction(s)."
+
+        history: Dict[str, Set[Outcome]] = {}
+        categorized = tx[~is_uncategorized(tx)]
+        for row in categorized[
+            ["Label", "Type", "MainCategory", "SubCategory"]
+        ].itertuples(index=False):
+            history.setdefault(row[0], set()).add(tuple(row[1:]))
+        self.checker = RuleChecker(
+            [Rule.of(c) for c in cfg.autocomplete],
+            cfg.categories(),
+            history,
+            uncategorized["Label"].value_counts().to_dict(),
         )
-    return f"{text}\n  Reason: {change.reason}" if change.reason else text
+
+        # Labels of the transactions skipped by the user, or without proposal
+        self.skipped: Set[str] = set()
+        self.counts: Dict[Path, int] = {}
+        self.updated = 0
+        self.added = 0
+
+    def uncategorized(self) -> DataFrame:
+        return self.queue[self.queue["Label"].isin(list(self.checker.uncategorized))]
+
+    def run(self) -> None:
+        try:
+            while True:
+                pending = self.uncategorized()
+                pending = pending[~pending["Label"].isin(list(self.skipped))]
+                if pending.empty or not self.review(pending.iloc[0], len(pending)):
+                    return
+        except KeyboardInterrupt:
+            print("\nInterrupted.")
+
+    def review(self, row: pd.Series, left: int) -> bool:
+        """Review the change proposed for a transaction.
+
+        :return: whether to continue with the next transaction
+        """
+        print(SEPARATOR)
+        print(f"Uncategorized transaction ({left} left):")
+        print(f"  {format_tx(row)}")
+        if row["Details"]:
+            print(f"  Details: {row['Details']}")
+
+        change, labels = self.propose(row)
+        if change is None:
+            self.skipped.add(row["Label"])
+            return True
+
+        print(format_proposal(change, self.queue[self.queue["Label"].isin(labels)]))
+        answer = choose(
+            self.ask,
+            "Apply this change? [y]es, [n]o, [q]uit: ",
+            {"y": "y", "yes": "y", "n": "n", "no": "n", "q": "q", "quit": "q"},
+            end="q",
+        )
+        if answer == "q":
+            print("Stopped.")
+            return False
+        if answer == "n":
+            self.skipped.update(labels)
+            print("Skipped.")
+            return True
+        self.save(change)
+        return True
+
+    def propose(self, row: pd.Series) -> Tuple[Optional[RuleChange], List[str]]:
+        """Ask the agent to propose a change for a transaction, and check it.
+
+        :return: the accepted change, and the uncategorized labels that it categorizes
+        """
+        rejected = None
+        for _ in range(ATTEMPTS):
+            print(
+                (
+                    "Asking Claude Code..."
+                    if rejected is None
+                    else "Asking Claude Code for another proposal..."
+                ),
+                flush=True,
+            )
+            with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
+                write_workspace(
+                    Path(d),
+                    self.uncategorized(),
+                    self.tx,
+                    self.checker,
+                    self.cfg.categories(),
+                )
+                output = self.agent.run(prompt(row["Id"], rejected), SCHEMA, Path(d))
+            logging.debug(f"Agent output: {json.dumps(output)}")
+
+            change = RuleChange.load(output)
+            if change.action == "none":
+                print("No proposal:")
+                print(format_field("Reason", description(change.reason)))
+                return None, []
+            labels = self.checker.check(change)
+            if not change.error:
+                return change, labels
+            print(f"Rejected proposal: {change.summary()}: {change.error}.")
+            rejected = change
+        print("Skipped: no valid proposal.")
+        return None, []
+
+    def save(self, change: RuleChange) -> None:
+        """Write an accepted change into the configuration file, and categorize the transactions
+        in the monthly files."""
+        write_rules(self.cfg.cfg_path, [change])
+        labels = self.checker.apply(change)
+        counts = apply_rules(month_files(self.cfg, self.months), self.checker.rules)
+        add_counts(self.counts, counts)
+
+        mask = self.in_scope & is_uncategorized(self.tx) & self.tx["Label"].isin(labels)
+        outcome = self.checker.rules[change.rule - 1].outcome
+        for column, value in zip(["Type", "MainCategory", "SubCategory"], outcome):
+            self.tx.loc[mask, column] = value
+
+        if change.action == "update":
+            self.updated += 1
+        else:
+            self.added += 1
+        verb = "updated" if change.action == "update" else "added"
+        print(
+            f"Saved: rule {change.rule} {verb},"
+            f" {sum(counts.values())} transaction(s) categorized."
+        )
 
 
 def categorize(
     cfg: Configuration,
     months: Optional[Set[str]] = None,
-    dry_run: bool = False,
-    agent: Optional[ClaudeCode] = None,
+    agent=None,
+    ask: Optional[Ask] = None,
 ) -> None:
-    """Categorize the uncategorized transactions, by improving the auto-complete rules with a
-    coding agent, then applying them.
+    """Categorize the uncategorized transactions: for each of them, the agent proposes a change of
+    the auto-complete rules, and the user accepts it or not. An accepted change is written into the
+    configuration file at once, and applied to the monthly files.
 
     :param cfg: the configuration
     :param months: the months of the transactions to categorize, e.g. {"2026-11"}, default: all
-    :param dry_run: print the changes of the rules without applying them
     :param agent: the coding agent, default: Claude Code
+    :param ask: ask a question to the user, default: `input()`
     """
-    print("$$$ Categorize $$$\n---------------")
-    files = month_files(cfg)
-    tx = read_month_files(files)
-    in_scope = (
-        tx["Month"].isin(months) if months is not None else pd.Series(True, tx.index)
-    )
-    uncategorized = tx[in_scope & is_uncategorized(tx)].copy()
+    print(f"$$$ Categorize $$$\n{SEPARATOR}")
+    tx = read_month_files(month_files(cfg))
+    uncategorized = tx[in_months(tx, months) & is_uncategorized(tx)]
     if uncategorized.empty:
         print("No uncategorized transaction.\nFinished.")
         return
-
-    found = sorted(uncategorized["Month"].unique())
-    period = found[0] if len(found) == 1 else f"{found[0]} to {found[-1]}"
-    print(f"{len(uncategorized)} uncategorized transaction(s) ({period}).")
-
-    categorized = tx[~is_uncategorized(tx)]
-    history: Dict[str, Set[Outcome]] = {}
-    for row in categorized[["Label", "Type", "MainCategory", "SubCategory"]].itertuples(
-        index=False
-    ):
-        history.setdefault(row[0], set()).add(tuple(row[1:]))
-    checker = RuleChecker(
-        [Rule.of(c) for c in cfg.autocomplete],
-        cfg.categories(),
-        history,
-        uncategorized["Label"].value_counts().to_dict(),
+    print(
+        f"{len(uncategorized)} uncategorized transaction(s)"
+        f" ({period(uncategorized['Month'].unique())})."
     )
 
-    # The transactions that the rules match are categorized without the agent
-    unmatched = uncategorized[
-        [checker.first[label] is None for label in uncategorized["Label"]]
-    ]
-    changes: List[RuleChange] = []
-    if not unmatched.empty:
-        details = download_details(cfg)
-        unmatched = unmatched.assign(
-            Id=range(1, len(unmatched) + 1),
-            Details=[
-                details.get((a, d, lb, to_amount(m)), "")
-                for a, d, lb, m in unmatched[
-                    ["Account", "Date", "Label", "Amount"]
-                ].itertuples(index=False)
-            ],
-        )
+    # The transactions that the existing rules match are categorized without the agent
+    counts = apply_rules(
+        month_files(cfg, months), [Rule.of(c) for c in cfg.autocomplete]
+    )
+    if counts:
         print(
-            f"Asking Claude Code to improve the auto-complete rules for {len(unmatched)} of them,"
-            " it can take a few minutes...",
-            flush=True,
+            f"Categorized {sum(counts.values())} transaction(s) with the existing rules."
         )
-        with tempfile.TemporaryDirectory(prefix="finance-toolkit-") as d:
-            write_workspace(Path(d), unmatched, categorized, checker, cfg.categories())
-            output = (agent or ClaudeCode(cfg.categorize_cfg.command)).run(
-                PROMPT, SCHEMA, Path(d)
-            )
-        logging.debug(f"Agent output: {json.dumps(output)}")
-        changes = [RuleChange.load(c) for c in output.get("changes", [])]
-        for change in changes:
-            checker.check(change)
+        tx = read_month_files(month_files(cfg))
 
-    accepted = [c for c in changes if not c.error]
-    print("---------------")
-    print(
-        f"Rule changes: {len(accepted)} accepted, {len(changes) - len(accepted)} rejected."
+    review = Review(
+        cfg,
+        months,
+        tx,
+        agent or ClaudeCode(cfg.categorize_cfg.command),
+        ask or input,
     )
-    for change in changes:
-        print(format_change(change))
-    print("---------------")
+    add_counts(review.counts, counts)
+    if not review.queue.empty:
+        print(
+            "For each of the others, Claude Code proposes a change of the auto-complete rules,"
+            " for you to review."
+        )
+        review.run()
 
-    if accepted and not dry_run:
-        write_rules(cfg.cfg_path, accepted)
-        print(f"Updated: {cfg.cfg_path}")
-    counts = apply_rules(month_files(cfg, months), checker.rules, dry_run)
-    verb = "Would categorize" if dry_run else "Categorized"
-    print(f"{verb} {sum(counts.values())} transaction(s):")
-    for path, count in sorted(counts.items()):
+    print(SEPARATOR)
+    print(f"Rules: {review.updated} updated, {review.added} added.")
+    print(f"Categorized {sum(review.counts.values())} transaction(s):")
+    for path, count in sorted(review.counts.items()):
         print(f"- {path}: {count}")
-    print(
-        f"Uncategorized transaction(s) left: {len(uncategorized) - sum(counts.values())}."
-    )
-    if dry_run:
-        print("Dry run: nothing is changed.")
-    elif counts:
+    left = int((review.in_scope & is_uncategorized(review.tx)).sum())
+    print(f"Uncategorized transaction(s) left: {left}.")
+    if review.counts:
         print("Run the command 'merge' to update total.csv.")
     print("Finished.")
+
+
+def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
+    """After the command `move`: ask the user whether to categorize the uncategorized transactions
+    of the months moved now, or later. Nothing is asked if Claude Code is not found.
+
+    :param months: the months of the transactions moved
+    """
+    if not months or not agent_available(cfg.categorize_cfg.command):
+        return
+    tx = read_month_files(month_files(cfg, months))
+    uncategorized = tx[is_uncategorized(tx)]
+    if uncategorized.empty:
+        return
+
+    found = sorted(uncategorized["Month"].unique())
+    command = "finance-toolkit categorize" + (
+        f" --month {found[0]}" if len(found) == 1 else ""
+    )
+    print(SEPARATOR)
+    print(f"{len(uncategorized)} uncategorized transaction(s) ({period(found)}).")
+    if not interactive():
+        print(f"To categorize them with Claude Code, run: {command}")
+        return
+    answer = choose(
+        input,
+        "Categorize them now with Claude Code, reviewing each change? [y/N]: ",
+        {"y": "y", "yes": "y", "n": "n", "no": "n", "": "n"},
+        end="n",
+    )
+    if answer == "y":
+        categorize(cfg, set(found))
+    else:
+        print(f"Postponed. To categorize them later, run: {command}")

@@ -635,12 +635,14 @@ auto-complete:
             main_category="food",
             sub_category="restaurant",
             regex=re.compile(r".*FLUNCH.*"),
+            desc="Optional description about this matching pattern. We go to Flunch regularly.",
         ),
         TxCompletion(
             tx_type="expense",
             main_category="food",
             sub_category="restaurant",
             regex=re.compile(r".*FOUJITA.*"),
+            desc="Foujita is a nice Japanese restaurant near l'Opéra, we go there sometimes.",
         ),
         TxCompletion(
             tx_type="expense",
