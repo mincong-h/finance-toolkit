@@ -10,6 +10,8 @@ agent, one transaction at a time, see docs/categorize.md.
    categorized transaction, or categorizes no uncategorized transaction. The agent can then
    propose another change.
 4. Show the change, and the transactions that it categorizes, to the user, who accepts it or not.
+   Without a valid proposal, the user can choose the category, or give more information about the
+   transaction: the agent then proposes a change again.
 5. Write an accepted change into the configuration file at once, keeping its formatting and
    comments, and categorize the transactions in the monthly files.
 """
@@ -25,7 +27,7 @@ import sys
 import tempfile
 import textwrap
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -60,6 +62,12 @@ ATTEMPTS = 2
 
 # Transactions listed with a proposal, at most
 MAX_LISTED = 10
+
+# Categories that the agent can give for the user to choose from, when it has no proposal, at most
+MAX_CANDIDATES = 5
+
+# Width of the descriptions, and of the other texts wrapped on several lines
+TEXT_WIDTH = 80
 
 # Words of the labels too generic to link transactions
 GENERIC_WORDS = set(
@@ -137,7 +145,7 @@ def first_match(rules: List[Rule], label: str, start: int = 0) -> Optional[int]:
     return None
 
 
-def description(reason: str, width: int = 80) -> str:
+def description(reason: str, width: int = TEXT_WIDTH) -> str:
     """Return the description of a rule, from the reason of its change: printable text, wrapped
     into lines, keeping the paragraphs."""
     text = re.sub(r"[^\S\n]", " ", reason)
@@ -152,7 +160,8 @@ def description(reason: str, width: int = 80) -> str:
 @dataclass
 class RuleChange:
     """A change of the rules, proposed by the agent: a new rule ("add"), or a new expression for an
-    existing rule ("update"). The action "none" means no proposal."""
+    existing rule ("update"), and possibly a new description. The action "none" means no proposal.
+    """
 
     action: str
     expr: str
@@ -161,8 +170,13 @@ class RuleChange:
     rule: Optional[int] = None
     type: Optional[str] = None
     cat: Optional[str] = None
-    # Expression of the updated rule before the change
+    # New description of the updated rule, empty to keep its description
+    new_desc: str = ""
+    # For the action "none": the categories that the transaction could have, the most likely first
+    candidates: List[str] = field(default_factory=list)
+    # Expression and description of the updated rule before the change
     old_expr: str = ""
+    old_desc: str = ""
     # Why the change is rejected, empty if it is accepted
     error: str = ""
     # Number of uncategorized transactions that the change categorizes
@@ -170,6 +184,7 @@ class RuleChange:
 
     @staticmethod
     def load(raw: Dict) -> "RuleChange":
+        candidates = raw.get("candidates")
         return RuleChange(
             action=str(raw.get("action", "")),
             expr=str(raw.get("expr", "")),
@@ -177,12 +192,21 @@ class RuleChange:
             rule=raw.get("rule"),
             type=raw.get("type"),
             cat=raw.get("cat"),
+            new_desc=str(raw.get("desc") or ""),
+            candidates=(
+                [c for c in candidates if isinstance(c, str)]
+                if isinstance(candidates, list)
+                else []
+            ),
         )
 
     @property
     def desc(self) -> str:
-        """The description of a new rule: its reason."""
-        return description(self.reason) if self.action == "add" else ""
+        """The description of the rule: the reason of a new rule, or the new description of an
+        updated rule, empty to keep its description."""
+        if self.action == "add":
+            return description(self.reason)
+        return description(self.new_desc) if self.action == "update" else ""
 
     def summary(self) -> str:
         if self.action == "update":
@@ -271,7 +295,10 @@ class RuleChecker:
             i = change.rule - 1
             old = self.rules[i]
             change.old_expr, change.type, change.cat = old.expr, old.type, old.cat
-            new = Rule(change.expr, old.type, old.cat, old.desc)
+            change.old_desc = old.desc
+            if change.desc.split() == old.desc.split():
+                change.new_desc = ""  # the same description, maybe wrapped differently
+            new = Rule(change.expr, old.type, old.cat, change.desc or old.desc)
             rules = list(self.rules)
             rules[i] = new
 
@@ -507,8 +534,22 @@ between people, cash withdrawals, or labels made of references only.
 The change is checked against all the transactions, then reviewed by the user. In `reason`, \
 explain it in one to three sentences, quoting the evidence, e.g. a label of `history.csv`. The \
 reason of a new rule is saved as its description: describe the merchant, and why it has this \
-category. If the transaction cannot be categorized with confidence, return the action "none", \
-with the reason.
+category. For an update, give in `desc` the new description of the rule if the change makes the \
+current one (`rules.csv`) incomplete, e.g. to mention another spelling of the merchant: merge the \
+new information into it, instead of appending a sentence. Omit `desc` to keep the description.
+
+If the transaction cannot be categorized with confidence, return the action "none", with the \
+reason, and in `candidates` the categories that it could have, if any, the most likely first: \
+the user can then choose the category, or give more information about the transaction.
+"""
+
+CHOSEN_CATEGORY = """\
+Propose a change giving this category: update the rule of the merchant if it has this category, \
+or add a rule. Its description must explain the decision of the user: merge the explanation of \
+the user, rephrased, with what you know of the merchant, and for an update with the current \
+description of the rule, into one text, instead of appending the explanation. For an update, give \
+the description in `desc`. Return the action "none" only if no rule can match the transaction, \
+e.g. when its label has no word specific to the merchant.\
 """
 
 SCHEMA = {
@@ -532,6 +573,16 @@ SCHEMA = {
             "type": "string",
             "description": "For 'add' only: a category of categories.csv, or '/'.",
         },
+        "desc": {
+            "type": "string",
+            "description": "For 'update' only: the new description of the rule, if it changes.",
+        },
+        "candidates": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "For 'none' only: the categories of categories.csv that the"
+            " transaction could have, the most likely first.",
+        },
         "reason": {"type": "string"},
     },
     "required": ["action", "reason"],
@@ -539,12 +590,51 @@ SCHEMA = {
 }
 
 
-def prompt(tx_id: int, rejected: Optional[RuleChange] = None) -> str:
-    """Return the prompt asking a change for the uncategorized transaction of the given id."""
+@dataclass
+class Feedback:
+    """What the user tells the agent about a transaction, after an answer without valid proposal."""
+
+    # The previous answer of the agent, without valid proposal
+    previous: str = ""
+    # More information about the transaction
+    information: List[str] = field(default_factory=list)
+    # The category chosen by the user, and why
+    category: Optional[str] = None
+    explanation: str = ""
+
+    def prompt(self) -> str:
+        lines = [self.previous]
+        lines += [
+            f'The user gives more information about the transaction: "{info}"'
+            for info in self.information
+        ]
+        if self.category is None:
+            lines.append("Propose a change with this information, or none.")
+        else:
+            because = f', because: "{self.explanation}"' if self.explanation else "."
+            lines += [
+                f"The user chooses the category {self.category}{because}",
+                CHOSEN_CATEGORY,
+            ]
+        return "\n" + "\n".join(lines) + "\n"
+
+
+def prompt(
+    tx_id: int,
+    feedback: Optional[Feedback] = None,
+    rejected: Optional[RuleChange] = None,
+) -> str:
+    """Return the prompt asking a change for the uncategorized transaction of the given id.
+
+    :param feedback: what the user said about the transaction, if any
+    :param rejected: the previous proposal, if it is rejected
+    """
     text = (
         PROMPT
         + f"\nThe transaction to categorize: Id {tx_id} of `uncategorized.csv`.\n"
     )
+    if feedback is not None:
+        text += feedback.prompt()
     if rejected is not None:
         text += (
             f"\nYour previous proposal is rejected: {rejected.summary()}: {rejected.error}."
@@ -755,13 +845,90 @@ def node_value(mapping: yaml.MappingNode, key: str) -> Optional[yaml.Node]:
     return next((v for k, v in mapping.value if k.value == key), None)
 
 
+def literal_block(text: str, indent: str, comment: str = "") -> str:
+    """Format a text as a literal block scalar, its lines indented: it can span several lines.
+
+    :param comment: a comment, written after the indicator `|-`
+    """
+    return (
+        "|-"
+        + (f"  {comment}" if comment else "")
+        + "".join("\n" + (indent + line if line else "") for line in text.split("\n"))
+    )
+
+
+def line_end(text: str, index: int) -> int:
+    """Return the index of the end of the line containing the given index."""
+    eol = text.find("\n", index)
+    return len(text) if eol == -1 else eol
+
+
+def trailing_comment(text: str, index: int) -> Tuple[str, int]:
+    """Return the comment after the given index, on the same line, if any, and the end of the
+    comment: the end of the line, or the index itself without comment."""
+    eol = line_end(text, index)
+    comment = text[index:eol].strip()
+    return (comment, eol) if comment.startswith("#") else ("", index)
+
+
+def end_of_content(text: str, node: yaml.Node) -> int:
+    """Return the end of the content of a node, without the line breaks and the blank lines
+    after a block scalar, which are part of it."""
+    end = node.end_mark.index
+    return len(text[:end].rstrip())
+
+
+Edit = Tuple[int, int, str]
+
+
+def update_edits(text: str, rules: yaml.Node, change: RuleChange) -> List[Edit]:
+    """Return the edits of the configuration file updating a rule: its expression, and its
+    description if it changes. A rule in flow style `{ ... }` is then rewritten in block style.
+    """
+    item = rules.value[change.rule - 1]
+    expr = node_value(item, "expr")
+    expr_edit = (expr.start_mark.index, expr.end_mark.index, quote(change.expr))
+    if not change.desc:
+        return [expr_edit]
+    if rules.flow_style:
+        raise CategorizeError("unsupported format of the rules: [ ... ]")
+
+    if item.flow_style:
+        indent = " " * item.start_mark.column
+        fields = []
+        for k, v in item.value:
+            if k.value != "desc":
+                start, end = v.start_mark.index, v.end_mark.index
+                value = quote(change.expr) if k.value == "expr" else text[start:end]
+                fields.append(f"{k.value}: {value}")
+        fields.append("desc: " + literal_block(change.desc, indent + "  "))
+        # A comment after the rule goes to its first line, out of the description
+        comment, end = trailing_comment(text, item.end_mark.index)
+        if comment:
+            fields[0] += f"  {comment}"
+        return [(item.start_mark.index, end, ("\n" + indent).join(fields))]
+
+    indent = " " * item.value[0][0].start_mark.column
+    desc = node_value(item, "desc")
+    if desc is not None:
+        end, comment = end_of_content(text, desc), ""
+        if desc.style not in ("|", ">"):
+            # A comment after a description on one line goes out of the new description
+            comment, end = trailing_comment(text, end)
+        block = literal_block(change.desc, indent + "  ", comment)
+        return [expr_edit, (desc.start_mark.index, end, block)]
+    eol = line_end(text, max(end_of_content(text, v) for _, v in item.value))
+    block = literal_block(change.desc, indent + "  ")
+    return [expr_edit, (eol, eol, f"\n{indent}desc: {block}")]
+
+
 def update_rules_text(text: str, changes: List[RuleChange]) -> str:
     """Apply the accepted changes to the YAML content of the configuration file, keeping its
-    formatting and comments: an updated rule gets a new expression, and the new rules are
-    appended in the style of the last rule.
+    formatting and comments: an updated rule gets a new expression, and possibly a new
+    description, and the new rules are appended in the style of the last rule.
 
-    A new rule with a description is written in block style, the description being a literal
-    block scalar: it can span several lines.
+    A rule with a description is written in block style, the description being a literal block
+    scalar: it can span several lines.
     """
     root = yaml.compose(text)
     entry = next((kv for kv in root.value if kv[0].value == "auto-complete"), None)
@@ -769,10 +936,9 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
         raise CategorizeError("no section 'auto-complete' in the configuration file")
     key, rules = entry
 
-    edits = []  # (start, end, replacement)
+    edits: List[Edit] = []
     for change in [c for c in changes if c.action == "update"]:
-        expr = node_value(rules.value[change.rule - 1], "expr")
-        edits.append((expr.start_mark.index, expr.end_mark.index, quote(change.expr)))
+        edits += update_edits(text, rules, change)
 
     new_rules = [c for c in changes if c.action == "add"]
     if new_rules:
@@ -819,18 +985,10 @@ def update_rules_text(text: str, changes: List[RuleChange]) -> str:
                 )
                 continue
             if change.desc:
-                fields.append(
-                    "desc: |-"
-                    + "".join(
-                        "\n" + (indent + "  " + line if line else "")
-                        for line in change.desc.split("\n")
-                    )
-                )
+                fields.append("desc: " + literal_block(change.desc, indent + "  "))
             lines.append(prefix + ("\n" + indent).join(fields))
         # The end mark of a block scalar is after its line breaks, and blank lines
-        end = len(text[:end].rstrip())
-        eol = text.find("\n", end)
-        eol = len(text) if eol == -1 else eol
+        eol = line_end(text, len(text[:end].rstrip()))
         edits.append((eol, eol, "".join("\n" + line for line in lines)))
 
     for start, end, replacement in sorted(edits, reverse=True):
@@ -847,6 +1005,8 @@ def write_rules(path: Path, changes: List[RuleChange]) -> None:
     for change in changes:
         if change.action == "update":
             expected[change.rule - 1]["expr"] = change.expr
+            if change.desc:
+                expected[change.rule - 1]["desc"] = change.desc
         else:
             rule = {"expr": change.expr, "type": change.type, "cat": change.cat}
             if change.desc:
@@ -940,6 +1100,31 @@ def choose(ask: Ask, question: str, answers: Dict[str, str], end: str) -> str:
             return answers[answer]
 
 
+def read_text(ask: Ask, question: str) -> str:
+    """Ask the user a text, and return it on one line: empty at the end of the input."""
+    try:
+        return " ".join(ask(question).split())
+    except EOFError:
+        print()
+        return ""
+
+
+def format_category(number: int, category: Category) -> str:
+    """Format a category that the user can choose, by its number, with its description."""
+    indent = " " * 5
+    lines = [f"  {number}. {category.name}"]
+    lines += [
+        indent + line
+        for line in textwrap.wrap(
+            " ".join(category.desc.split()),
+            TEXT_WIDTH,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+    ]
+    return "\n".join(lines)
+
+
 def format_rules(verb: str, numbers: List[int]) -> str:
     """Format the numbers of the rules added or updated, e.g. "Rules added: 2 (rules 4, 5)."."""
     if not numbers:
@@ -977,6 +1162,10 @@ def format_proposal(change: RuleChange, rows: DataFrame) -> str:
     if change.action == "add":
         fields.append(("Description", change.desc))
     else:
+        if change.desc:
+            fields.append(("Description", change.desc))
+            if change.old_desc:
+                fields.append(("Replaces", change.old_desc))
         fields.append(("Reason", description(change.reason)))
 
     lines = ["Proposal:"] + [format_field(name, value) for name, value in fields]
@@ -1101,10 +1290,27 @@ class Review:
         if row["Details"]:
             print(f"  Details: {row['Details']}")
 
-        change, labels = self.propose(row)
-        if change is None:
-            self.skipped.add(row["Label"])
-            return True
+        feedback: Optional[Feedback] = None
+        while True:
+            change, labels = self.propose(row, feedback)
+            if change.action != "none" and not change.error:
+                break
+            # No valid proposal: the user can choose the category, or give more information
+            feedback = feedback or Feedback()
+            feedback.previous = (
+                f"Your previous answer is no proposal, because: {change.reason}"
+                if change.action == "none"
+                else f"Your previous proposal is rejected: {change.summary()}:"
+                f" {change.error}."
+            )
+            answer = self.ask_feedback(feedback, change.candidates)
+            if answer == "q":
+                print("Stopped.")
+                return False
+            if answer == "s":
+                self.skipped.add(row["Label"])
+                print("Skipped.")
+                return True
 
         print(format_proposal(change, self.queue[self.queue["Label"].isin(labels)]))
         answer = choose(
@@ -1123,10 +1329,102 @@ class Review:
         self.save(change)
         return True
 
-    def propose(self, row: pd.Series) -> Tuple[Optional[RuleChange], List[str]]:
+    def ask_feedback(self, feedback: Feedback, candidates: List[str]) -> str:
+        """Ask the user what to do with a transaction without valid proposal, and add the answer
+        to the feedback for the agent.
+
+        :param candidates: the categories that the transaction could have, according to the agent
+        :return: "c" for a category chosen, "i" for more information, "s" to skip, "q" to quit
+        """
+        while True:
+            answer = choose(
+                self.ask,
+                "Choose the category (c) yourself, give more information (i), skip (s)"
+                " or quit (q)? [c/i/S/q]: ",
+                {
+                    "c": "c",
+                    "choose": "c",
+                    "i": "i",
+                    "info": "i",
+                    "s": "s",
+                    "skip": "s",
+                    "": "s",
+                    "q": "q",
+                    "quit": "q",
+                },
+                end="q",
+            )
+            if answer == "i":
+                information = read_text(
+                    self.ask,
+                    "More information about the transaction (shared with Claude Code): ",
+                )
+                if information:
+                    feedback.information.append(information)
+                    return answer
+            elif answer == "c":
+                category = self.choose_category(candidates)
+                if category is not None:
+                    feedback.category = category
+                    feedback.explanation = read_text(
+                        self.ask,
+                        "Why this category? (shared with Claude Code, for the description"
+                        " of the rule): ",
+                    )
+                    return answer
+            else:
+                return answer
+
+    def choose_category(self, candidates: List[str]) -> Optional[str]:
+        """Ask the user to choose a category: one of the candidates by its number, or any
+        category by its name.
+
+        :param candidates: the categories that the transaction could have, according to the agent
+        :return: the category, or None to go back
+        """
+        candidates = [
+            c for c in dict.fromkeys(candidates) if c in self.checker.categories
+        ][:MAX_CANDIDATES]
+        if candidates:
+            print("Categories proposed by Claude Code:")
+            for i, name in enumerate(candidates, start=1):
+                print(format_category(i, self.cfg.category_dict[name]))
+        numbers = f"1-{len(candidates)}, " if candidates else ""
+        question = f"Category [{numbers}a name, ? to list them, Enter to go back]: "
+        while True:
+            try:
+                answer = self.ask(question).strip()
+            except EOFError:
+                print()
+                return None
+            if not answer:
+                return None
+            if answer == "?":
+                print(
+                    textwrap.fill(
+                        ", ".join(sorted(self.checker.categories)),
+                        TEXT_WIDTH,
+                        initial_indent="  ",
+                        subsequent_indent="  ",
+                        break_on_hyphens=False,
+                    )
+                )
+            elif answer.isdigit() and 1 <= int(answer) <= len(candidates):
+                return candidates[int(answer) - 1]
+            elif answer in self.checker.categories:
+                return answer
+            else:
+                print(f"Unknown category: {answer!r}.")
+
+    def propose(
+        self, row: pd.Series, feedback: Optional[Feedback] = None
+    ) -> Tuple[RuleChange, List[str]]:
         """Ask the agent to propose a change for a transaction, and check it.
 
-        :return: the accepted change, and the uncategorized labels that it categorizes
+        :param feedback: what the user said about the transaction, if any
+        :return: the last answer of the agent: an accepted change, the action "none", or a rejected
+            change, with its error; and the uncategorized labels that an accepted change
+            categorizes
         """
         shared = share(
             row, self.uncategorized(), self.tx, self.checker, self.similarity
@@ -1137,29 +1435,36 @@ class Review:
                 Path(d), [self.cfg.category_dict[c] for c in self.cfg.categories()]
             )
             for _ in range(ATTEMPTS):
-                print(
-                    (
-                        f"Asking Claude Code (shared: {shared.summary()})..."
-                        if rejected is None
-                        else "Asking Claude Code for another proposal..."
-                    ),
-                    flush=True,
+                if rejected is not None:
+                    message = "Asking Claude Code for another proposal..."
+                elif feedback is not None:
+                    message = (
+                        "Asking Claude Code again, with your answer"
+                        f" (shared: {shared.summary()})..."
+                    )
+                else:
+                    message = f"Asking Claude Code (shared: {shared.summary()})..."
+                print(message, flush=True)
+                output = self.agent.run(
+                    prompt(row["Id"], feedback, rejected), SCHEMA, Path(d)
                 )
-                output = self.agent.run(prompt(row["Id"], rejected), SCHEMA, Path(d))
                 logging.debug(f"Agent output: {json.dumps(output)}")
 
                 change = RuleChange.load(output)
                 if change.action == "none":
                     print("No proposal:")
                     print(format_field("Reason", description(change.reason)))
-                    return None, []
+                    return change, []
                 labels = self.checker.check(change)
+                chosen = feedback.category if feedback is not None else None
+                if not change.error and chosen is not None and change.cat != chosen:
+                    change.error = f"its category is not {chosen}, chosen by the user"
                 if not change.error:
                     return change, labels
                 print(f"Rejected proposal: {change.summary()}: {change.error}.")
                 rejected = change
-        print("Skipped: no valid proposal.")
-        return None, []
+        print("No valid proposal.")
+        return rejected, []
 
     def save(self, change: RuleChange) -> None:
         """Write an accepted change into the configuration file, and categorize the transactions
