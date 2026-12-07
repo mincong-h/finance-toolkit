@@ -48,6 +48,22 @@ Saved: rule 2 updated, 2 transaction(s) categorized.
   the next run.
 - `q` (quit): the command stops. The changes accepted before are kept.
 
+At the end, the command prints the statistics of the review. If it stopped before the end, e.g.
+when you quit, press Ctrl+C, or Claude Code fails, it also prints the command to continue:
+
+```text
+Stopped.
+---------------
+Rules added: 2 (rules 15, 16).
+Rules updated: 1 (rule 4).
+Categorized 6 transaction(s):
+- /home/jdupont/finances/2026-11/2026-11.jdupont-BRS-CHQ.csv: 6
+Uncategorized transaction(s) left: 9.
+Not reviewed: 7 transaction(s). To continue, run: finance-toolkit categorize --month 2026-11
+Run the command 'merge' to update total.csv.
+Finished.
+```
+
 The action is `update rule N` for a new expression of the rule number N, keeping its type and
 category, or `add rule N` for a new rule, appended at the end of `auto-complete`. A new rule gets
 the reason of the agent as description (`desc`), on several lines if needed, so you can later

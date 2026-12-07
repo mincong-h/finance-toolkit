@@ -31,7 +31,7 @@ import pandas as pd
 import yaml
 from pandas import DataFrame
 
-from .agent import ClaudeCode
+from .agent import AgentError, ClaudeCode
 from .models import Configuration, TxCompletion, TxType
 from .pipeline import UNKNOWN_CATEGORY
 from .pipeline_factory import PipelineFactory
@@ -357,6 +357,14 @@ def in_months(tx: DataFrame, months: Optional[Set[str]]) -> pd.Series:
 def period(months: Iterable[str]) -> str:
     months = sorted(months)
     return months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}"
+
+
+def categorize_command(months: Iterable[str]) -> str:
+    """Return the command categorizing the transactions of the given months."""
+    months = sorted(set(months))
+    return "finance-toolkit categorize" + (
+        f" --month {months[0]}" if len(months) == 1 else ""
+    )
 
 
 def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], str]:
@@ -771,6 +779,14 @@ def choose(ask: Ask, question: str, answers: Dict[str, str], end: str) -> str:
             return answers[answer]
 
 
+def format_rules(verb: str, numbers: List[int]) -> str:
+    """Format the numbers of the rules added or updated, e.g. "Rules added: 2 (rules 4, 5)."."""
+    if not numbers:
+        return f"Rules {verb}: 0."
+    noun = "rule" if len(numbers) == 1 else "rules"
+    return f"Rules {verb}: {len(numbers)} ({noun} {', '.join(map(str, numbers))})."
+
+
 def format_tx(row: pd.Series) -> str:
     return f"{row['Date']}  {row['Account']}  {row['Label']}  {row['Amount']}"
 
@@ -869,21 +885,48 @@ class Review:
         # Labels of the transactions skipped by the user, or without proposal
         self.skipped: Set[str] = set()
         self.counts: Dict[Path, int] = {}
-        self.updated = 0
-        self.added = 0
+        # Numbers of the rules added and updated
+        self.added: List[int] = []
+        self.updated: List[int] = []
 
     def uncategorized(self) -> DataFrame:
         return self.queue[self.queue["Label"].isin(list(self.checker.uncategorized))]
 
+    def pending(self) -> DataFrame:
+        """The uncategorized transactions not reviewed yet: none once the review is complete."""
+        uncategorized = self.uncategorized()
+        return uncategorized[~uncategorized["Label"].isin(list(self.skipped))]
+
     def run(self) -> None:
         try:
             while True:
-                pending = self.uncategorized()
-                pending = pending[~pending["Label"].isin(list(self.skipped))]
+                pending = self.pending()
                 if pending.empty or not self.review(pending.iloc[0], len(pending)):
                     return
         except KeyboardInterrupt:
             print("\nInterrupted.")
+
+    def report(self, finished: bool = True) -> None:
+        """Print the statistics of the review, and how to continue it if it stopped before the
+        end, e.g. when the user quits."""
+        print(SEPARATOR)
+        print(format_rules("added", self.added))
+        print(format_rules("updated", sorted(set(self.updated))))
+        print(f"Categorized {sum(self.counts.values())} transaction(s):")
+        for path, count in sorted(self.counts.items()):
+            print(f"- {path}: {count}")
+        left = int((self.in_scope & is_uncategorized(self.tx)).sum())
+        print(f"Uncategorized transaction(s) left: {left}.")
+        pending = self.pending()
+        if not pending.empty:
+            print(
+                f"Not reviewed: {len(pending)} transaction(s). To continue, run:"
+                f" {categorize_command(pending['Month'])}"
+            )
+        if self.counts:
+            print("Run the command 'merge' to update total.csv.")
+        if finished:
+            print("Finished.")
 
     def review(self, row: pd.Series, left: int) -> bool:
         """Review the change proposed for a transaction.
@@ -971,9 +1014,9 @@ class Review:
             self.tx.loc[mask, column] = value
 
         if change.action == "update":
-            self.updated += 1
+            self.updated.append(change.rule)
         else:
-            self.added += 1
+            self.added.append(change.rule)
         verb = "updated" if change.action == "update" else "added"
         print(
             f"Saved: rule {change.rule} {verb},"
@@ -1025,23 +1068,18 @@ def categorize(
         ask or input,
     )
     add_counts(review.counts, counts)
-    if not review.queue.empty:
-        print(
-            "For each of the others, Claude Code proposes a change of the auto-complete rules,"
-            " for you to review."
-        )
-        review.run()
-
-    print(SEPARATOR)
-    print(f"Rules: {review.updated} updated, {review.added} added.")
-    print(f"Categorized {sum(review.counts.values())} transaction(s):")
-    for path, count in sorted(review.counts.items()):
-        print(f"- {path}: {count}")
-    left = int((review.in_scope & is_uncategorized(review.tx)).sum())
-    print(f"Uncategorized transaction(s) left: {left}.")
-    if review.counts:
-        print("Run the command 'merge' to update total.csv.")
-    print("Finished.")
+    try:
+        if not review.queue.empty:
+            print(
+                "For each of the others, Claude Code proposes a change of the auto-complete"
+                " rules, for you to review."
+            )
+            review.run()
+    except (AgentError, CategorizeError):
+        # The accepted changes are saved: tell what they are, and how to continue
+        review.report(finished=False)
+        raise
+    review.report()
 
 
 def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
@@ -1058,9 +1096,7 @@ def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
         return
 
     found = sorted(uncategorized["Month"].unique())
-    command = "finance-toolkit categorize" + (
-        f" --month {found[0]}" if len(found) == 1 else ""
-    )
+    command = categorize_command(found)
     print(SEPARATOR)
     print(f"{len(uncategorized)} uncategorized transaction(s) ({period(found)}).")
     if not interactive():

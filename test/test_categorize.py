@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from finance_toolkit.__main__ import main
+from finance_toolkit.agent import AgentError
 from finance_toolkit.caisse_epargne import CaisseEpargneAccount
 from finance_toolkit.categorize import (
     PROMPT,
@@ -109,8 +110,8 @@ QUESTION = "Apply this change? [y]es, [n]o, [q]uit: "
 
 
 class FakeAgent:
-    """Return the given outputs, one per call, then the default output if any. Keep the prompts
-    and the files given to the agent."""
+    """Return the given outputs, one per call, then the default output if any, or raise the given
+    exceptions. Keep the prompts and the files given to the agent."""
 
     def __init__(self, *outputs: Dict, default: Optional[Dict] = None):
         self.outputs = list(outputs)
@@ -128,7 +129,10 @@ class FakeAgent:
         self.files.append({p.name: p.read_text() for p in cwd.iterdir()})
         if not self.outputs and self.default is not None:
             return self.default
-        return self.outputs.pop(0)
+        output = self.outputs.pop(0)
+        if isinstance(output, BaseException):
+            raise output
+        return output
 
 
 class FakeUser:
@@ -323,7 +327,8 @@ Asking Claude Code for another proposal...
 No proposal:
   Reason:      A transfer between people, without category.
 ---------------
-Rules: 1 updated, 1 added.
+Rules added: 1 (rule 4).
+Rules updated: 1 (rule 2).
 Categorized 3 transaction(s):
 - {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 3
 Uncategorized transaction(s) left: 1.
@@ -386,7 +391,8 @@ Uncategorized transaction (1 left):
     assert out.endswith(
         """\
 ---------------
-Rules: 0 updated, 0 added.
+Rules added: 0.
+Rules updated: 0.
 Categorized 0 transaction(s):
 Uncategorized transaction(s) left: 3.
 Finished.
@@ -417,25 +423,89 @@ def test_categorize_quit(root, capsys, answers, questions):
         "2024-11-14,CB LA BONNE PIZZA FACT 141124,-21.5,EUR,expense,unknown,unknown\n"
         in (read_tx(root))
     )
-    out = capsys.readouterr().out
-    assert "\nStopped.\n---------------\nRules: 1 updated, 0 added.\n" in out
-    assert "\nUncategorized transaction(s) left: 2.\n" in out
+    # And the statistics are printed, with how to continue
+    assert capsys.readouterr().out.endswith(
+        f"""\
+Stopped.
+---------------
+Rules added: 0.
+Rules updated: 1 (rule 2).
+Categorized 2 transaction(s):
+- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 2
+Uncategorized transaction(s) left: 2.
+Not reviewed: 2 transaction(s). To continue, run: finance-toolkit categorize --month 2024-11
+Run the command 'merge' to update total.csv.
+Finished.
+"""
+    )
 
 
 def test_categorize_interrupted(root, capsys):
-    class InterruptedAgent:
-        def run(self, prompt, schema, cwd):
-            raise KeyboardInterrupt
-
-    categorize(load(root), agent=InterruptedAgent(), ask=FakeUser())
-
-    out = capsys.readouterr().out
-    assert (
-        "Asking Claude Code...\n\nInterrupted.\n---------------\nRules: 0 updated"
-        in out
+    # Given uncategorized transactions in two months
+    (root / "2024-12").mkdir()
+    (root / "2024-12" / "2024-12.jdupont-CEP-LVR.csv").write_text(
+        HEADER
+        + "2024-12-02,CB LIBRAIRIE FACT 021224,-12.0,EUR,expense,unknown,unknown\n"
     )
-    # The transaction categorized by the existing rules is kept
-    assert "\nCategorized 1 transaction(s):\n" in out
+
+    # When interrupting the review, e.g. with Ctrl+C
+    categorize(load(root), agent=FakeAgent(KeyboardInterrupt()), ask=FakeUser())
+
+    # Then the transaction categorized by the existing rules is kept, and the command to continue
+    # is for all months
+    assert capsys.readouterr().out.endswith(
+        f"""\
+Asking Claude Code...
+
+Interrupted.
+---------------
+Rules added: 0.
+Rules updated: 0.
+Categorized 1 transaction(s):
+- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 1
+Uncategorized transaction(s) left: 4.
+Not reviewed: 4 transaction(s). To continue, run: finance-toolkit categorize
+Run the command 'merge' to update total.csv.
+Finished.
+"""
+    )
+
+
+def test_categorize_agent_failure(root, capsys):
+    agent = FakeAgent(
+        UPDATE_STREAMPLUS, AgentError("Claude Code failed (exit code 1): Limit")
+    )
+
+    with pytest.raises(AgentError):
+        categorize(load(root), agent=agent, ask=FakeUser("y"))
+
+    # Then the accepted change is kept, and the statistics are printed, with how to continue
+    assert "'(?i).*STREAMPL.*'" in read_config(root)
+    assert capsys.readouterr().out.endswith(
+        f"""\
+Asking Claude Code...
+---------------
+Rules added: 0.
+Rules updated: 1 (rule 2).
+Categorized 2 transaction(s):
+- {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 2
+Uncategorized transaction(s) left: 2.
+Not reviewed: 2 transaction(s). To continue, run: finance-toolkit categorize --month 2024-11
+Run the command 'merge' to update total.csv.
+"""
+    )
+
+
+def test_categorize_completed_without_hint(root, capsys):
+    # Given a review going to the end, the user refusing the proposals
+    agent = FakeAgent(UPDATE_STREAMPLUS, ADD_PIZZA, NONE)
+
+    categorize(load(root), agent=agent, ask=FakeUser("n", "n"))
+
+    # Then there is no command to continue: running it again proposes the same changes
+    out = capsys.readouterr().out
+    assert "Uncategorized transaction(s) left: 3.\nRun the command" in out
+    assert "To continue" not in out
 
 
 def test_categorize_month_without_uncategorized_transactions(root, capsys):
@@ -472,7 +542,8 @@ $$$ Categorize $$$
 1 uncategorized transaction(s) (2024-11).
 Categorized 1 transaction(s) with the existing rules.
 ---------------
-Rules: 0 updated, 0 added.
+Rules added: 0.
+Rules updated: 0.
 Categorized 1 transaction(s):
 - {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 1
 Uncategorized transaction(s) left: 0.
@@ -1069,7 +1140,7 @@ def test_main_categorize(root, agent, monkeypatch, capsys):
     assert "Categorized 2 transaction(s):" in capsys.readouterr().out
 
 
-def test_main_categorize_failure(root, tmp_path, monkeypatch):
+def test_main_categorize_failure(root, tmp_path, monkeypatch, capsys):
     claude = fake_claude(tmp_path, stderr="Not logged in", code=1)
     configure_claude(root, claude)
     config = read_config(root)
@@ -1082,6 +1153,11 @@ def test_main_categorize_failure(root, tmp_path, monkeypatch):
 
     assert str(e.value) == (
         "Failed to categorize the transactions: Claude Code failed (exit code 1): Not logged in"
+    )
+    assert capsys.readouterr().out.endswith(
+        "Not reviewed: 3 transaction(s). To continue, run:"
+        " finance-toolkit categorize --month 2024-11\n"
+        "Run the command 'merge' to update total.csv.\n"
     )
     assert read_config(root) == config
     # Only the transaction that the existing rules match is categorized
