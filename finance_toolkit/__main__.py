@@ -61,7 +61,7 @@ def main():
     if month is not None and not MONTH_PATTERN.fullmatch(month):
         sys.exit(f"Invalid month {month!r}: expected format YYYY-MM, e.g. 2026-11.")
 
-    if "--debug" in args:
+    if args["--debug"]:
         logging.basicConfig(level=logging.DEBUG)
     else:
         logging.basicConfig(level=logging.INFO)
