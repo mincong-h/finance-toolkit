@@ -59,7 +59,10 @@ Rules updated: 1 (rule 4).
 Categorized 6 transaction(s):
 - /home/jdupont/finances/2026-11/2026-11.jdupont-BRS-CHQ.csv: 6
 Uncategorized transaction(s) left: 9.
-Not reviewed: 7 transaction(s). To continue, run: finance-toolkit categorize --month 2026-11
+Not reviewed: 7 transaction(s). To continue, run:
+
+    finance-toolkit categorize --month 2026-11
+
 Run the command 'merge' to update total.csv.
 Finished.
 ```

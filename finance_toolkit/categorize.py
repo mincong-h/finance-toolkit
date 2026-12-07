@@ -920,8 +920,8 @@ class Review:
         pending = self.pending()
         if not pending.empty:
             print(
-                f"Not reviewed: {len(pending)} transaction(s). To continue, run:"
-                f" {categorize_command(pending['Month'])}"
+                f"Not reviewed: {len(pending)} transaction(s). To continue, run:\n\n"
+                f"    {categorize_command(pending['Month'])}\n"
             )
         if self.counts:
             print("Run the command 'merge' to update total.csv.")

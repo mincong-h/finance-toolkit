@@ -433,7 +433,10 @@ Rules updated: 1 (rule 2).
 Categorized 2 transaction(s):
 - {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 2
 Uncategorized transaction(s) left: 2.
-Not reviewed: 2 transaction(s). To continue, run: finance-toolkit categorize --month 2024-11
+Not reviewed: 2 transaction(s). To continue, run:
+
+    finance-toolkit categorize --month 2024-11
+
 Run the command 'merge' to update total.csv.
 Finished.
 """
@@ -464,7 +467,10 @@ Rules updated: 0.
 Categorized 1 transaction(s):
 - {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 1
 Uncategorized transaction(s) left: 4.
-Not reviewed: 4 transaction(s). To continue, run: finance-toolkit categorize
+Not reviewed: 4 transaction(s). To continue, run:
+
+    finance-toolkit categorize
+
 Run the command 'merge' to update total.csv.
 Finished.
 """
@@ -490,7 +496,10 @@ Rules updated: 1 (rule 2).
 Categorized 2 transaction(s):
 - {root}/2024-11/2024-11.jdupont-CEP-LVR.csv: 2
 Uncategorized transaction(s) left: 2.
-Not reviewed: 2 transaction(s). To continue, run: finance-toolkit categorize --month 2024-11
+Not reviewed: 2 transaction(s). To continue, run:
+
+    finance-toolkit categorize --month 2024-11
+
 Run the command 'merge' to update total.csv.
 """
     )
@@ -1155,8 +1164,10 @@ def test_main_categorize_failure(root, tmp_path, monkeypatch, capsys):
         "Failed to categorize the transactions: Claude Code failed (exit code 1): Not logged in"
     )
     assert capsys.readouterr().out.endswith(
-        "Not reviewed: 3 transaction(s). To continue, run:"
-        " finance-toolkit categorize --month 2024-11\n"
+        "Not reviewed: 3 transaction(s). To continue, run:\n"
+        "\n"
+        "    finance-toolkit categorize --month 2024-11\n"
+        "\n"
         "Run the command 'merge' to update total.csv.\n"
     )
     assert read_config(root) == config
