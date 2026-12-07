@@ -27,7 +27,7 @@ uncategorized transactions that the change categorizes:
 ---------------
 Uncategorized transaction (3 left):
   2026-11-05  jdupont-BRS-CHQ  CB BIGSTORE*STREAMPL FACT 051126  -12.99
-Asking Claude Code...
+Asking Claude Code (shared: 2 uncategorized transaction(s), 1 categorized label(s), 1 rule(s))...
 Proposal:
   Action:      update rule 2
   Expression:  '.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'
@@ -155,7 +155,8 @@ categorize, selected beforehand:
   are similar to `STREAMPLUS`.
 - Words that do not identify a merchant are ignored: the types of operation (`CB`, `PRLV`, `VIR`,
   ...), the fields of the SEPA labels (`ECH`, `MDT`, ...), legal forms, months, numbers such as
-  dates and references, and the words found in more than 5% of the labels (and 50 at least), e.g. a city.
+  dates and references, and the words found in more than 5% of the labels (and in 50 at least),
+  e.g. a city.
 - For each transaction, it shares at most 10 similar uncategorized transactions, 15 similar
   labels of categorized transactions, 3 per rule or category, the rarest words first, and 10
   rules. The command prints the number of each, e.g. `Asking Claude Code (shared: 2 uncategorized
