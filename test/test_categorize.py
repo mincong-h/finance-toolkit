@@ -865,6 +865,76 @@ def test_categorize_update_with_description(root, capsys):
     )
 
 
+def key(text: str) -> str:
+    return f"\033[34m{text}\033[0m"
+
+
+def value(text: str) -> str:
+    return f"\033[32m{text}\033[0m"
+
+
+def system(text: str) -> str:
+    return f"\033[36m{text}\033[0m"
+
+
+def hint(text: str) -> str:
+    return f"\033[35m{text}\033[0m"
+
+
+def test_categorize_with_colors(root, terminal, capsys):
+    rule = dict(CAT_STREAMPLUS["rule"], desc="Streamplus.\n\nAny spelling.")
+    agent = FakeAgent(dict(CAT_STREAMPLUS, rule=rule), default=NONE)
+    user = FakeUser("y", "y", "q")
+
+    categorize(load(root), agent=agent, ask=user)
+    out = capsys.readouterr().out
+
+    # Then the questions are system messages, with their answers as hints
+    assert user.questions[1] == (
+        system("Save the rule into the auto-complete ")
+        + hint("(y)")
+        + system(", update it ")
+        + hint("(u)")
+        + system(", or not ")
+        + hint("(n)")
+        + system("? ")
+        + hint("[Y/u/n]")
+        + system(": ")
+    )
+    # And the proposals show the names of their fields as keys, with their values
+    tx = "2024-11-05  jdupont-CEP-LVR  CB BIGSTORE*STREAMPL FACT 051124  -12.99"
+    shared = "1 uncategorized transaction(s), 1 categorized label(s), 1 rule(s)"
+    assert (
+        f"""\
+{system("---------------")}
+{key("Uncategorized transaction (3 left):")}
+  {value(tx)}
+{system(f"Asking Claude Code (shared: {shared})...")}
+{key("Categorization:")}
+  {key("Type:")}        {value("expense")}
+  {key("Category:")}    {value("leisure/streaming")}
+  {key("Reason:")}      {value(CAT_STREAMPLUS["reason"])}
+  {key("Categorizes 1 transaction(s):")}
+    {value(tx)}
+{key("Rule, for the next transactions:")}
+  {key("Action:")}      {value("update rule 2")}
+  {key("Expression:")}  {value("'.*STREAMPLUS.*' -> '(?i).*STREAMPL.*'")}
+  {key("Description:")} {value("Streamplus.")}
+
+               {value("Any spelling.")}
+  {key("Categorizes 1 transaction(s):")}
+    {value(tx)}
+{system("Saved: rule 2 updated, 1 transaction(s) categorized.")}
+"""
+        in out
+    )
+    # And the command to continue is a hint
+    assert (
+        system("Not reviewed: 2 transaction(s). To continue, run:")
+        + f"\n\n    {hint('finance-toolkit categorize --month 2024-11')}\n"
+    ) in out
+
+
 def test_categorize_lists_ten_transactions_at_most(root, capsys):
     write_tx(
         root,

@@ -50,6 +50,11 @@ Save the rule into the auto-complete (y), update it (u), or not (n)? [Y/u/n]:
 Saved: rule 2 updated, 2 transaction(s) categorized.
 ```
 
+In a terminal, colors tell apart the names of the fields (blue), their values (green), the
+messages and the questions of the command (cyan), and what you can type, e.g. `(y)` or `[Y/u/n]`
+(magenta). They are the basic colors of the terminal, so its theme gives their shades. Set the
+environment variable `NO_COLOR` to disable them, see [no-color.org](https://no-color.org).
+
 First, the categorization:
 
 - `y` (yes), or Enter: accept the type and the category.

@@ -1,11 +1,28 @@
+import sys
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 import pytest
 
+from finance_toolkit import style
 from finance_toolkit.tx import Configuration
 from finance_toolkit.models import ExchangeRateConfig
+
+
+@pytest.fixture(autouse=True)
+def no_color(monkeypatch):
+    """Print the text without colors, even when the tests run in a terminal."""
+    monkeypatch.setenv("NO_COLOR", "1")
+
+
+@pytest.fixture()
+def terminal(monkeypatch):
+    """Print the text with colors, as in a terminal."""
+    monkeypatch.setattr(style, "is_terminal", lambda: True)
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delitem(sys.modules, "readline", raising=False)
 
 
 @pytest.fixture(scope="session")
@@ -45,7 +62,8 @@ Date,USD,CNY
 2024-01-03,1.0919,7.8057
 2024-01-04,1.0953,7.833
 2024-01-05,1.0921,7.813
-""")
+"""
+    )
 
     return Configuration(
         accounts=[],
@@ -54,7 +72,7 @@ Date,USD,CNY
         autocomplete=[],
         download_dir=source_dir,
         root_dir=target_dir,
-        exchange_rate_cfg=ExchangeRateConfig(watched_currencies=["USD", "CNY"])
+        exchange_rate_cfg=ExchangeRateConfig(watched_currencies=["USD", "CNY"]),
     )
 
 

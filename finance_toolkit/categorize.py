@@ -36,6 +36,7 @@ import pandas as pd
 import yaml
 from pandas import DataFrame
 
+from . import style
 from .agent import AgentError, ClaudeCode
 from .models import Category, Configuration, TxCompletion, TxType
 from .pipeline import UNKNOWN_CATEGORY
@@ -1246,7 +1247,7 @@ def choose(ask: Ask, question: str, answers: Dict[str, str], end: str) -> str:
     """
     while True:
         try:
-            answer = ask(question).strip().lower()
+            answer = ask(style.question(question)).strip().lower()
         except EOFError:
             print()
             return end
@@ -1257,7 +1258,7 @@ def choose(ask: Ask, question: str, answers: Dict[str, str], end: str) -> str:
 def read_text(ask: Ask, question: str) -> str:
     """Ask the user a text, and return it on one line: empty at the end of the input."""
     try:
-        return " ".join(ask(question).split())
+        return " ".join(ask(style.question(question)).split())
     except EOFError:
         print()
         return ""
@@ -1266,9 +1267,9 @@ def read_text(ask: Ask, question: str) -> str:
 def format_category(number: int, category: Category) -> str:
     """Format a category that the user can choose, by its number, with its description."""
     indent = " " * 5
-    lines = [f"  {number}. {category.name}"]
+    lines = [f"  {style.hint(f'{number}.')} {style.key(category.name)}"]
     lines += [
-        indent + line
+        indent + style.value(line)
         for line in textwrap.wrap(
             " ".join(category.desc.split()),
             TEXT_WIDTH,
@@ -1293,19 +1294,26 @@ def format_tx(row: pd.Series) -> str:
 
 def format_field(name: str, value: str) -> str:
     """Format a field of a proposal, its value on one or several lines."""
-    head = f"  {name + ':':<13}"
-    lines = value.split("\n") or [""]
-    return "\n".join(
-        [head + lines[0]] + [(" " * len(head) + line).rstrip() for line in lines[1:]]
-    )
+    label = name + ":"
+    padding = " " * max(13 - len(label), 0)
+    indent = " " * (2 + len(label) + len(padding))
+    first, *others = value.split("\n")
+    lines = [f"  {style.key(label)}{padding}{style.value(first)}"]
+    lines += [
+        indent + style.value(line.rstrip()) if line.strip() else "" for line in others
+    ]
+    return "\n".join(lines)
 
 
 def format_transactions(rows: DataFrame) -> List[str]:
     """Format the transactions categorized by a categorization or a rule."""
-    lines = [f"  Categorizes {len(rows)} transaction(s):"]
-    lines += [f"    {format_tx(row)}" for _, row in rows.head(MAX_LISTED).iterrows()]
+    lines = ["  " + style.key(f"Categorizes {len(rows)} transaction(s):")]
+    lines += [
+        "    " + style.value(format_tx(row))
+        for _, row in rows.head(MAX_LISTED).iterrows()
+    ]
     if len(rows) > MAX_LISTED:
-        lines.append(f"    ... and {len(rows) - MAX_LISTED} more.")
+        lines.append("    " + style.value(f"... and {len(rows) - MAX_LISTED} more."))
     return lines
 
 
@@ -1316,7 +1324,8 @@ def format_categorization(categorization: Categorization, rows: DataFrame) -> st
         ("Category", categorization.cat),
         ("Reason", description(categorization.reason)),
     ]
-    lines = ["Categorization:"] + [format_field(name, value) for name, value in fields]
+    lines = [style.key("Categorization:")]
+    lines += [format_field(name, value) for name, value in fields]
     return "\n".join(lines + format_transactions(rows))
 
 
@@ -1336,7 +1345,7 @@ def format_rule(change: RuleChange, rows: DataFrame) -> str:
         fields.append(("Description", change.desc))
         if change.action == "update" and change.old_desc:
             fields.append(("Replaces", change.old_desc))
-    lines = ["Rule, for the next transactions:"]
+    lines = [style.key("Rule, for the next transactions:")]
     lines += [format_field(name, value) for name, value in fields]
     return "\n".join(lines + format_transactions(rows))
 
@@ -1421,29 +1430,33 @@ class Review:
                 if pending.empty or not self.review(pending.iloc[0], len(pending)):
                     return
         except KeyboardInterrupt:
-            print("\nInterrupted.")
+            print(style.system("\nInterrupted."))
 
     def report(self, finished: bool = True) -> None:
         """Print the statistics of the review, and how to continue it if it stopped before the
         end, e.g. when the user quits."""
-        print(SEPARATOR)
-        print(format_rules("added", self.added))
-        print(format_rules("updated", sorted(set(self.updated))))
-        print(f"Categorized {sum(self.counts.values())} transaction(s):")
-        for path, count in sorted(self.counts.items()):
-            print(f"- {path}: {count}")
+        lines = [
+            SEPARATOR,
+            format_rules("added", self.added),
+            format_rules("updated", sorted(set(self.updated))),
+            f"Categorized {sum(self.counts.values())} transaction(s):",
+        ]
+        lines += [f"- {path}: {count}" for path, count in sorted(self.counts.items())]
         left = int((self.in_scope & is_uncategorized(self.tx)).sum())
-        print(f"Uncategorized transaction(s) left: {left}.")
+        lines.append(f"Uncategorized transaction(s) left: {left}.")
+        print(style.system("\n".join(lines)))
         pending = self.pending()
         if not pending.empty:
             print(
-                f"Not reviewed: {len(pending)} transaction(s). To continue, run:\n\n"
-                f"    {categorize_command(pending['Month'])}\n"
+                style.system(
+                    f"Not reviewed: {len(pending)} transaction(s). To continue, run:"
+                )
+                + f"\n\n    {style.hint(categorize_command(pending['Month']))}\n"
             )
         if self.counts:
-            print("Run the command 'merge' to update total.csv.")
+            print(style.system("Run the command 'merge' to update total.csv."))
         if finished:
-            print("Finished.")
+            print(style.system("Finished."))
 
     def same_label(self, row: pd.Series) -> DataFrame:
         """The uncategorized transactions of the label of a transaction, categorized together."""
@@ -1455,11 +1468,11 @@ class Review:
 
         :return: whether to continue with the next transaction
         """
-        print(SEPARATOR)
-        print(f"Uncategorized transaction ({left} left):")
-        print(f"  {format_tx(row)}")
+        print(style.system(SEPARATOR))
+        print(style.key(f"Uncategorized transaction ({left} left):"))
+        print("  " + style.value(format_tx(row)))
         if row["Details"]:
-            print(f"  Details: {row['Details']}")
+            print(f"  {style.key('Details:')} {style.value(row['Details'])}")
 
         feedback: Optional[Feedback] = None
         while True:
@@ -1475,11 +1488,11 @@ class Review:
             if answer == "y":
                 break
             if answer == "q":
-                print("Stopped.")
+                print(style.system("Stopped."))
                 return False
             if answer == "s":
                 self.skipped.add(row["Label"])
-                print("Skipped.")
+                print(style.system("Skipped."))
                 return True
 
         rule = self.review_rule(row, categorization)
@@ -1557,9 +1570,9 @@ class Review:
         while rule is not None:
             labels = self.check_rule(row, categorization, rule)
             if rule.error:
-                print(f"Rejected rule: {rule.summary()}: {rule.error}.")
+                print(style.system(f"Rejected rule: {rule.summary()}: {rule.error}."))
                 if retried:
-                    print("No valid rule.")
+                    print(style.system("No valid rule."))
                     return None
                 retried = True
                 request = f"It is rejected: {rule.error}."
@@ -1632,7 +1645,7 @@ class Review:
             "Asking Claude Code to update the rule...",
         )
         if output.get("action") == "none":
-            print("No rule:")
+            print(style.key("No rule:"))
             print(format_field("Reason", description(str(output.get("reason", "")))))
             return None
         return categorization.rule_change(output)
@@ -1663,14 +1676,14 @@ class Review:
             c for c in dict.fromkeys(candidates) if c in self.checker.categories
         ][:MAX_CANDIDATES]
         if candidates:
-            print("Categories proposed by Claude Code:")
+            print(style.key("Categories proposed by Claude Code:"))
             for i, name in enumerate(candidates, start=1):
                 print(format_category(i, self.cfg.category_dict[name]))
         numbers = f"1-{len(candidates)}, " if candidates else ""
         question = f"Category [{numbers}a name, ? to list them, Enter to go back]: "
         while True:
             try:
-                answer = self.ask(question).strip()
+                answer = self.ask(style.question(question)).strip()
             except EOFError:
                 print()
                 return None
@@ -1678,12 +1691,14 @@ class Review:
                 return None
             if answer == "?":
                 print(
-                    textwrap.fill(
-                        ", ".join(sorted(self.checker.categories)),
-                        TEXT_WIDTH,
-                        initial_indent="  ",
-                        subsequent_indent="  ",
-                        break_on_hyphens=False,
+                    style.value(
+                        textwrap.fill(
+                            ", ".join(sorted(self.checker.categories)),
+                            TEXT_WIDTH,
+                            initial_indent="  ",
+                            subsequent_indent="  ",
+                            break_on_hyphens=False,
+                        )
                     )
                 )
             elif answer.isdigit() and 1 <= int(answer) <= len(candidates):
@@ -1691,7 +1706,7 @@ class Review:
             elif answer in self.checker.categories:
                 return answer
             else:
-                print(f"Unknown category: {answer!r}.")
+                print(style.system(f"Unknown category: {answer!r}."))
 
     def run_agent(self, row: pd.Series, text: str, schema: Dict, message: str) -> Dict:
         """Run the agent with the data shared for a transaction.
@@ -1705,7 +1720,7 @@ class Review:
             shared.write(
                 Path(d), [self.cfg.category_dict[c] for c in self.cfg.categories()]
             )
-            print(message.format(shared=shared.summary()), flush=True)
+            print(style.system(message.format(shared=shared.summary())), flush=True)
             output = self.agent.run(text, schema, Path(d))
         logging.debug(f"Agent output: {json.dumps(output)}")
         return output
@@ -1734,18 +1749,20 @@ class Review:
             )
             categorization = Categorization.load(output)
             if categorization.action == "none":
-                print("No proposal:")
+                print(style.key("No proposal:"))
                 print(format_field("Reason", description(categorization.reason)))
                 return categorization
             categorization.error = self.check_categorization(categorization, feedback)
             if not categorization.error:
                 return categorization
             print(
-                f"Rejected categorization: {categorization.summary()}:"
-                f" {categorization.error}."
+                style.system(
+                    f"Rejected categorization: {categorization.summary()}:"
+                    f" {categorization.error}."
+                )
             )
             rejected = categorization
-        print("No valid categorization.")
+        print(style.system("No valid categorization."))
         return rejected
 
     def save(
@@ -1783,10 +1800,10 @@ class Review:
             self.tx.loc[mask, column] = value
         categorized = f"{sum(counts.values())} transaction(s) categorized"
         if rule is None:
-            print(f"Saved: {categorized}, without rule.")
+            print(style.system(f"Saved: {categorized}, without rule."))
         else:
             verb = "updated" if rule.action == "update" else "added"
-            print(f"Saved: rule {rule.rule} {verb}, {categorized}.")
+            print(style.system(f"Saved: rule {rule.rule} {verb}, {categorized}."))
 
 
 def previous_answer(categorization: Categorization) -> str:
@@ -1820,15 +1837,17 @@ def categorize(
     :param agent: the coding agent, default: Claude Code
     :param ask: ask a question to the user, default: `input()`
     """
-    print(f"$$$ Categorize $$$\n{SEPARATOR}")
+    print(style.system(f"$$$ Categorize $$$\n{SEPARATOR}"))
     tx = read_month_files(month_files(cfg))
     uncategorized = tx[in_months(tx, months) & is_uncategorized(tx)]
     if uncategorized.empty:
-        print("No uncategorized transaction.\nFinished.")
+        print(style.system("No uncategorized transaction.\nFinished."))
         return
     print(
-        f"{len(uncategorized)} uncategorized transaction(s)"
-        f" ({period(uncategorized['Month'].unique())})."
+        style.system(
+            f"{len(uncategorized)} uncategorized transaction(s)"
+            f" ({period(uncategorized['Month'].unique())})."
+        )
     )
 
     # The transactions that the existing rules match are categorized without the agent
@@ -1837,7 +1856,10 @@ def categorize(
     )
     if counts:
         print(
-            f"Categorized {sum(counts.values())} transaction(s) with the existing rules."
+            style.system(
+                f"Categorized {sum(counts.values())} transaction(s) with the existing"
+                " rules."
+            )
         )
         tx = read_month_files(month_files(cfg))
 
@@ -1852,8 +1874,10 @@ def categorize(
     try:
         if not review.queue.empty:
             print(
-                "For each of the others, Claude Code proposes a category, and a rule for the"
-                " next transactions of the merchant, for you to review."
+                style.system(
+                    "For each of the others, Claude Code proposes a category, and a rule for"
+                    " the next transactions of the merchant, for you to review."
+                )
             )
             review.run()
     except (AgentError, CategorizeError):
@@ -1878,10 +1902,17 @@ def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
 
     found = sorted(uncategorized["Month"].unique())
     command = categorize_command(found)
-    print(SEPARATOR)
-    print(f"{len(uncategorized)} uncategorized transaction(s) ({period(found)}).")
+    print(style.system(SEPARATOR))
+    print(
+        style.system(
+            f"{len(uncategorized)} uncategorized transaction(s) ({period(found)})."
+        )
+    )
     if not interactive():
-        print(f"To categorize them with Claude Code, run: {command}")
+        print(
+            style.system("To categorize them with Claude Code, run: ")
+            + style.hint(command)
+        )
         return
     answer = choose(
         input,
@@ -1892,4 +1923,7 @@ def offer_to_categorize(cfg: Configuration, months: Set[str]) -> None:
     if answer == "y":
         categorize(cfg, set(found))
     else:
-        print(f"Postponed. To categorize them later, run: {command}")
+        print(
+            style.system("Postponed. To categorize them later, run: ")
+            + style.hint(command)
+        )
