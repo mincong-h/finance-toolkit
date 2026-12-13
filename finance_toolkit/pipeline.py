@@ -37,8 +37,9 @@ class Pipeline(metaclass=ABCMeta):
 
 
 class TransactionPipeline(Pipeline, metaclass=ABCMeta):
-    # Company of the bank, as in the configuration of the accounts, e.g. "Caisse d'Epargne"
-    COMPANY = ""
+    # Key of the bank in the configuration, in lower case letters and dashes, e.g.
+    # "caisse-epargne", see `categorize.bank-categories`
+    BANK = ""
     # Columns of the categories given by the bank in the downloaded files, the most specific
     # first, e.g. the sub-category, then the category. See `categorize.bank-categories` in the
     # configuration.

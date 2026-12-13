@@ -18,7 +18,7 @@ from .account import (
 from .bnp import BnpAccount
 from .categorize import offer_to_categorize
 from .boursorama import BoursoramaAccount
-from .caisse_epargne import CaisseEpargneAccount
+from .caisse_epargne import CaisseEpargneAccount, CaisseEpargneTransactionPipeline
 from .fortuneo import FortuneoAccount
 from .models import (
     CategorizeConfig,
@@ -32,6 +32,11 @@ from .models import (
 from .pipeline import AccountParser
 from .pipeline_factory import PipelineFactory
 from .revolut import RevolutAccount
+
+
+# Keys of the banks giving their categories in the downloaded files, see
+# `categorize.bank-categories` in the configuration
+BANKS_WITH_CATEGORIES = [CaisseEpargneTransactionPipeline.BANK]
 
 
 class Configurator:
@@ -198,6 +203,12 @@ class Configurator:
         cls, raw: Optional[Dict], categories: List[Category]
     ) -> CategorizeConfig:
         categorize_cfg = CategorizeConfig.load(raw)
+        banks = sorted(set(categorize_cfg.bank_categories) - set(BANKS_WITH_CATEGORIES))
+        if banks:
+            raise ValueError(
+                "Unknown banks in categorize.bank-categories:"
+                f" {', '.join(map(repr, banks))}. Expected: {', '.join(BANKS_WITH_CATEGORIES)}."
+            )
         names = {c.name for c in categories}
         unknown = sorted(
             {

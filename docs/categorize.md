@@ -222,9 +222,9 @@ category to each category of the bank in `finance-tools.yml`:
 
 ```yaml
 categorize:
-  # The default category of a transaction by the category given by its bank, by company.
+  # The default category of a transaction, by bank, then by the category given by the bank.
   bank-categories:
-    "Caisse d'Epargne":
+    caisse-epargne:
       Restauration rapide: food/restaurant
       Hyper/supermarche: food/supermarket
 ```
@@ -248,7 +248,9 @@ Accept the category (y), choose another category (c), give more information (i),
 Saved: 1 transaction(s) categorized, without rule.
 ```
 
-- The keys are the categories of the bank, the most specific first: for Caisse d'Epargne, the
+- The banks are given by their key, in lower case letters and dashes: `caisse-epargne` for
+  Caisse d'Epargne.
+- The keys of a bank are its categories, the most specific first: for Caisse d'Epargne, the
   sub-category (`Sous categorie`), then the category (`Categorie`), e.g. `Alimentation`. The
   values are categories of `finance-tools.yml`.
 - The type is the one of the transaction, or `expense` if it has none.

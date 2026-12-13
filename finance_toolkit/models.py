@@ -148,41 +148,44 @@ class CategorizeConfig:
 
     # Executable of Claude Code, the coding agent improving the auto-complete rules.
     command: str = "claude"
-    # Default category of a transaction by the category given by its bank, by company, e.g.
-    # {"Caisse d'Epargne": {"Restauration rapide": "food/restaurant"}}: proposed when Claude Code
-    # proposes none, e.g. for a label made of references only.
+    # Default category of a transaction by the category given by its bank, by key of the bank,
+    # e.g. {"caisse-epargne": {"Restauration rapide": "food/restaurant"}}: proposed when Claude
+    # Code proposes none, e.g. for a label made of references only.
     bank_categories: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     @staticmethod
     def load(raw: Optional[Dict]) -> "CategorizeConfig":
         raw = raw or {}
-        bank_categories = raw.get("bank-categories") or {}
+        # Only an empty section has no default category: other values are invalid
+        bank_categories = raw.get("bank-categories")
+        if bank_categories is None:
+            bank_categories = {}
         if not isinstance(bank_categories, dict) or not all(
-            isinstance(c, dict) for c in bank_categories.values() if c is not None
+            d is None or isinstance(d, dict) for d in bank_categories.values()
         ):
             raise ValueError(
                 "Invalid categorize.bank-categories: expected the default categories by"
-                " category of the bank, by company."
+                " bank, then by category of the bank."
             )
         return CategorizeConfig(
             command=os.path.expanduser(str(raw.get("command", "claude"))),
             bank_categories={
-                str(company): {str(k): str(v) for k, v in (defaults or {}).items()}
-                for company, defaults in bank_categories.items()
+                str(bank): {str(k): str(v) for k, v in (defaults or {}).items()}
+                for bank, defaults in bank_categories.items()
             },
         )
 
     def default_category(
-        self, company: str, bank_categories: List[str]
+        self, bank: str, bank_categories: List[str]
     ) -> Optional[Tuple[str, str]]:
         """Return the default category of a transaction, by the categories given by its bank.
 
-        :param company: the company of the bank, e.g. "Caisse d'Epargne"
+        :param bank: the key of the bank, e.g. "caisse-epargne"
         :param bank_categories: the categories of the bank, the most specific first, e.g. the
             sub-category, then the category
         :return: the category of the bank which has a default category, and this category
         """
-        defaults = self.bank_categories.get(company, {})
+        defaults = self.bank_categories.get(bank, {})
         for bank_category in bank_categories:
             if bank_category in defaults:
                 return bank_category, defaults[bank_category]

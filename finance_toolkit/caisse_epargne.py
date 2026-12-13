@@ -87,7 +87,7 @@ class CaisseEpargnePipeline(Pipeline, metaclass=ABCMeta):
 
 
 class CaisseEpargneTransactionPipeline(CaisseEpargnePipeline, TransactionPipeline):
-    COMPANY = "Caisse d'Epargne"
+    BANK = "caisse-epargne"
     BANK_CATEGORY_COLUMNS = ["Sous categorie", "Categorie"]
 
     # Type of the transactions in the categories of the bank (column "Categorie") which tell it

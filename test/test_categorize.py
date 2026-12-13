@@ -1,3 +1,4 @@
+import re
 import shutil
 import sys
 from collections import Counter
@@ -38,7 +39,7 @@ from finance_toolkit.categorize import (
     write_rules,
 )
 from finance_toolkit.models import CategorizeConfig, Category
-from finance_toolkit.tx import Configurator
+from finance_toolkit.tx import BANKS_WITH_CATEGORIES, Configurator
 from test.test_agent import fake_claude
 
 CONFIG = """\
@@ -1253,7 +1254,7 @@ def with_bank_categories(root: Path, defaults: str) -> None:
             f"""
 categorize:
   bank-categories:
-    "Caisse d'Epargne":
+    caisse-epargne:
 {defaults}"""
         )
     write_tx(
@@ -1357,7 +1358,7 @@ def test_download_details(cfg):
         text="Libelle simplifie: EMPLOYEUR SA; Reference: REF123456;"
         " Informations complementaires: Salaire Novembre-; Type operation: Virement recu;"
         " Categorie: Revenus et rentrees d'argent; Sous categorie: Salaires",
-        company="Caisse d'Epargne",
+        bank="caisse-epargne",
         categories=["Salaires", "Revenus et rentrees d'argent"],
     )
 
@@ -2604,54 +2605,91 @@ def test_categorize_config_bank_categories(root):
             """
 categorize:
   bank-categories:
-    "Caisse d'Epargne":
+    caisse-epargne:
       Alimentation: food/supermarket
       Restaurant: food/restaurant
-    Boursorama:
 """
         )
 
     categorize_cfg = load(root).categorize_cfg
 
     assert categorize_cfg.bank_categories == {
-        "Caisse d'Epargne": {
+        "caisse-epargne": {
             "Alimentation": "food/supermarket",
             "Restaurant": "food/restaurant",
         },
-        "Boursorama": {},
     }
     # The most specific category of the bank first, e.g. its sub-category
-    company = "Caisse d'Epargne"
-    assert categorize_cfg.default_category(company, ["Restaurant", "Alimentation"]) == (
+    bank = "caisse-epargne"
+    assert categorize_cfg.default_category(bank, ["Restaurant", "Alimentation"]) == (
         "Restaurant",
         "food/restaurant",
     )
-    assert categorize_cfg.default_category(company, ["Snack", "Alimentation"]) == (
+    assert categorize_cfg.default_category(bank, ["Snack", "Alimentation"]) == (
         "Alimentation",
         "food/supermarket",
     )
-    assert categorize_cfg.default_category(company, ["Snack", "Loisirs"]) is None
-    assert categorize_cfg.default_category("Boursorama", ["Restaurant"]) is None
+    assert categorize_cfg.default_category(bank, ["Snack", "Loisirs"]) is None
     assert categorize_cfg.default_category("", []) is None
+
+
+@pytest.mark.parametrize(
+    "section", ["", "  bank-categories:\n", "  bank-categories:\n    caisse-epargne:\n"]
+)
+def test_categorize_config_without_bank_categories(root, section):
+    with (root / "finance-tools.yml").open("a") as f:
+        f.write(f"\ncategorize:\n{section}")
+
+    assert load(root).categorize_cfg == CategorizeConfig(
+        bank_categories={"caisse-epargne": {}} if "caisse" in section else {}
+    )
+
+
+def test_bank_keys():
+    # Easy to write in the configuration: lower case letters and dashes
+    for bank in BANKS_WITH_CATEGORIES:
+        assert re.fullmatch(r"[a-z]+(-[a-z]+)*", bank)
 
 
 @pytest.mark.parametrize(
     "section, error",
     [
         (
-            "  bank-categories:\n    Bank:\n      Restaurant: food/cafe\n"
+            "  bank-categories:\n    caisse-epargne:\n      Restaurant: food/cafe\n"
             "      Bar: food/cafe\n      Snack: food/snack\n",
             "Unknown categories in categorize.bank-categories: food/cafe, food/snack.",
         ),
         (
-            "  bank-categories:\n    - food/restaurant\n",
-            "Invalid categorize.bank-categories: expected the default categories by"
-            " category of the bank, by company.",
+            '  bank-categories:\n    "Caisse d\'Epargne":\n      Bar: food/restaurant\n'
+            "    caisse-epargne:\n    Boursorama:\n",
+            "Unknown banks in categorize.bank-categories: 'Boursorama',"
+            ' "Caisse d\'Epargne". Expected: caisse-epargne.',
         ),
         (
-            "  bank-categories:\n    Bank: food/restaurant\n",
+            "  bank-categories:\n    - food/restaurant\n",
             "Invalid categorize.bank-categories: expected the default categories by"
-            " category of the bank, by company.",
+            " bank, then by category of the bank.",
+        ),
+        (
+            "  bank-categories:\n    caisse-epargne: food/restaurant\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " bank, then by category of the bank.",
+        ),
+        # Not only an empty section
+        (
+            "  bank-categories: []\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " bank, then by category of the bank.",
+        ),
+        (
+            "  bank-categories: false\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " bank, then by category of the bank.",
+        ),
+        (
+            "  bank-categories:\n    caisse-epargne: []\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " bank, then by category of the bank.",
         ),
     ],
 )

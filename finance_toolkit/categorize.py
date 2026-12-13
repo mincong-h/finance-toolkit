@@ -495,8 +495,8 @@ class BankDetails:
 
     # The text columns other than the ones of the monthly files, e.g. "Categorie: Alimentation"
     text: str = ""
-    # The company of the bank, e.g. "Caisse d'Epargne"
-    company: str = ""
+    # The key of the bank, e.g. "caisse-epargne"
+    bank: str = ""
     # The categories of the bank, the most specific first, e.g. the sub-category, then the
     # category
     categories: List[str] = field(default_factory=list)
@@ -550,7 +550,7 @@ def download_details(
                         round(float(row["Amount"]), 2),
                     )
                     details.setdefault(
-                        key, BankDetails(text, pipeline.COMPANY, categories)
+                        key, BankDetails(text, pipeline.BANK, categories)
                     )
     return details
 
@@ -1411,7 +1411,7 @@ class Review:
         ]
         # The category of the bank having a default category, and this category
         defaults = [
-            cfg.categorize_cfg.default_category(b.company, b.categories) or ("", "")
+            cfg.categorize_cfg.default_category(b.bank, b.categories) or ("", "")
             for b in bank
         ]
         self.queue = queue.assign(
