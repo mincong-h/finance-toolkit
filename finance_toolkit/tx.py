@@ -18,7 +18,7 @@ from .account import (
 from .bnp import BnpAccount
 from .categorize import offer_to_categorize
 from .boursorama import BoursoramaAccount
-from .caisse_epargne import CaisseEpargneAccount
+from .caisse_epargne import CaisseEpargneAccount, CaisseEpargneTransactionPipeline
 from .fortuneo import FortuneoAccount
 from .models import (
     CategorizeConfig,
@@ -32,6 +32,11 @@ from .models import (
 from .pipeline import AccountParser
 from .pipeline_factory import PipelineFactory
 from .revolut import RevolutAccount
+
+
+# Keys of the banks giving their categories in the downloaded files, see
+# `categorize.bank-categories` in the configuration
+BANKS_WITH_CATEGORIES = [CaisseEpargneTransactionPipeline.BANK]
 
 
 class Configurator:
@@ -194,6 +199,32 @@ class Configurator:
         return ExchangeRateConfig(watched_currencies=raw["watched-currencies"])
 
     @classmethod
+    def load_categorize(
+        cls, raw: Optional[Dict], categories: List[Category]
+    ) -> CategorizeConfig:
+        categorize_cfg = CategorizeConfig.load(raw)
+        banks = sorted(set(categorize_cfg.bank_categories) - set(BANKS_WITH_CATEGORIES))
+        if banks:
+            raise ValueError(
+                "Unknown banks in categorize.bank-categories:"
+                f" {', '.join(map(repr, banks))}. Expected: {', '.join(BANKS_WITH_CATEGORIES)}."
+            )
+        names = {c.name for c in categories}
+        unknown = sorted(
+            {
+                cat
+                for defaults in categorize_cfg.bank_categories.values()
+                for cat in defaults.values()
+                if cat not in names
+            }
+        )
+        if unknown:
+            raise ValueError(
+                f"Unknown categories in categorize.bank-categories: {', '.join(unknown)}."
+            )
+        return categorize_cfg
+
+    @classmethod
     def parse_yaml(cls, path: Path) -> Configuration:
         data = yaml.safe_load(path.read_text())
         accounts = cls.load_accounts(data["accounts"])
@@ -203,6 +234,7 @@ class Configurator:
         download_dir = Path(data["download-dir"]).expanduser()
         root_dir = path.parent
         exchange_rate_cfg = cls.load_exchange_rates(data["exchange-rate"])
+        categorize_cfg = cls.load_categorize(data.get("categorize"), categories)
         return Configuration(
             accounts=accounts,
             categories=categories,
@@ -211,7 +243,7 @@ class Configurator:
             download_dir=download_dir,
             root_dir=root_dir,
             exchange_rate_cfg=exchange_rate_cfg,
-            categorize_cfg=CategorizeConfig.load(data.get("categorize")),
+            categorize_cfg=categorize_cfg,
             cfg_path=path,
         )
 

@@ -248,6 +248,8 @@ class Categorization:
     rule: Optional[RuleChange] = None
     # Why the categorization is rejected, empty if it is accepted
     error: str = ""
+    # The category of the bank, if the category is its default one, given without the agent
+    bank_category: str = ""
 
     @staticmethod
     def load(raw: Dict) -> "Categorization":
@@ -487,12 +489,24 @@ def categorize_command(months: Iterable[str]) -> str:
     )
 
 
-def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], str]:
-    """Return the details of the transactions given by the banks in the downloaded files, e.g. the
-    category of the bank, by account, date, label and amount.
+@dataclass
+class BankDetails:
+    """The details of a transaction given by its bank in the downloaded file."""
 
-    The details are the text columns other than the ones of the monthly files.
-    """
+    # The text columns other than the ones of the monthly files, e.g. "Categorie: Alimentation"
+    text: str = ""
+    # The key of the bank, e.g. "caisse-epargne"
+    bank: str = ""
+    # The categories of the bank, the most specific first, e.g. the sub-category, then the
+    # category
+    categories: List[str] = field(default_factory=list)
+
+
+def download_details(
+    cfg: Configuration,
+) -> Dict[Tuple[str, str, str, float], BankDetails]:
+    """Return the details of the transactions given by the banks in the downloaded files, e.g. the
+    category of the bank, by account, date, label and amount."""
     details = {}
     factory = PipelineFactory(cfg)
     paths = (
@@ -505,9 +519,8 @@ def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], st
             if not account.match(path):
                 continue
             try:
-                tx = factory.new_transaction_pipeline(account).read_new_transactions(
-                    path
-                )
+                pipeline = factory.new_transaction_pipeline(account)
+                tx = pipeline.read_new_transactions(path)
             except Exception as e:  # the details are optional
                 logging.debug(f"Cannot read the details of {path}: {e}")
                 continue
@@ -519,11 +532,15 @@ def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], st
                 if c not in STANDARD_COLUMNS and tx[c].dtype == object
             ]
             for _, row in tx.iterrows():
-                text = "; ".join(
-                    f"{c}: {row[c].strip()}"
+                values = {
+                    c: row[c].strip()
                     for c in columns
                     if isinstance(row[c], str) and row[c].strip()
-                )
+                }
+                text = "; ".join(f"{c}: {v}" for c, v in values.items())
+                categories = [
+                    values[c] for c in pipeline.BANK_CATEGORY_COLUMNS if c in values
+                ]
                 if text:
                     date = pd.Timestamp(row["Date"]).strftime("%Y-%m-%d")
                     key = (
@@ -532,7 +549,9 @@ def download_details(cfg: Configuration) -> Dict[Tuple[str, str, str, float], st
                         row["Label"],
                         round(float(row["Amount"]), 2),
                     )
-                    details.setdefault(key, text)
+                    details.setdefault(
+                        key, BankDetails(text, pipeline.BANK, categories)
+                    )
     return details
 
 
@@ -1324,7 +1343,10 @@ def format_categorization(categorization: Categorization, rows: DataFrame) -> st
         ("Category", categorization.cat),
         ("Reason", description(categorization.reason)),
     ]
-    lines = [style.key("Categorization:")]
+    title = (
+        "Default categorization:" if categorization.bank_category else "Categorization:"
+    )
+    lines = [style.key(title)]
     lines += [format_field(name, value) for name, value in fields]
     return "\n".join(lines + format_transactions(rows))
 
@@ -1380,18 +1402,23 @@ class Review:
 
         uncategorized = tx[self.in_scope & is_uncategorized(tx)]
         details = download_details(cfg) if not uncategorized.empty else {}
-        self.queue = (
-            uncategorized.sort_values("Date", kind="stable")
-            .assign(
-                Id=range(1, len(uncategorized) + 1),
-                Details=lambda df: [
-                    details.get((a, d, lb, to_amount(m)), "")
-                    for a, d, lb, m in df[
-                        ["Account", "Date", "Label", "Amount"]
-                    ].itertuples(index=False)
-                ],
+        queue = uncategorized.sort_values("Date", kind="stable").reset_index(drop=True)
+        bank = [
+            details.get((a, d, lb, to_amount(m)), BankDetails())
+            for a, d, lb, m in queue[["Account", "Date", "Label", "Amount"]].itertuples(
+                index=False
             )
-            .reset_index(drop=True)
+        ]
+        # The category of the bank having a default category, and this category
+        defaults = [
+            cfg.categorize_cfg.default_category(b.bank, b.categories) or ("", "")
+            for b in bank
+        ]
+        self.queue = queue.assign(
+            Id=range(1, len(queue) + 1),
+            Details=[b.text for b in bank],
+            BankCategory=[bank_category for bank_category, _ in defaults],
+            DefaultCategory=[cat for _, cat in defaults],
         )
 
         history: Dict[str, Set[Outcome]] = {}
@@ -1476,14 +1503,15 @@ class Review:
 
         feedback: Optional[Feedback] = None
         while True:
-            categorization = self.propose(row, feedback)
+            proposal = self.propose(row, feedback)
+            categorization = self.with_default(row, proposal, feedback)
             valid = categorization.action == "categorize" and not categorization.error
             if valid:
                 print(format_categorization(categorization, self.same_label(row)))
                 if feedback is not None and feedback.category == categorization.cat:
                     break  # the category chosen by the user
             feedback = feedback or Feedback()
-            feedback.previous = previous_answer(categorization)
+            feedback.previous = previous_answer(proposal)
             answer = self.ask_feedback(feedback, categorization.candidates, valid)
             if answer == "y":
                 break
@@ -1498,6 +1526,35 @@ class Review:
         rule = self.review_rule(row, categorization)
         self.save(row, categorization, rule)
         return True
+
+    def with_default(
+        self, row: pd.Series, proposal: Categorization, feedback: Optional[Feedback]
+    ) -> Categorization:
+        """Return the categorization of a transaction: the one proposed by the agent, or without
+        valid proposal, the default category of the category given by the bank, if any, see
+        `categorize.bank-categories` in the configuration. No default replaces the category
+        chosen by the user. The default categorization has no rule, as the agent found no
+        merchant.
+
+        :param proposal: the last answer of the agent
+        """
+        valid = proposal.action == "categorize" and not proposal.error
+        chosen = feedback is not None and feedback.category is not None
+        if valid or chosen or not row["DefaultCategory"]:
+            return proposal
+        cat = row["DefaultCategory"]
+        bank_category = row["BankCategory"]
+        return Categorization(
+            action="categorize",
+            type=(
+                row["Type"] if row["Type"] in TxType.values() else TxType.EXPENSE.value
+            ),
+            cat=cat,
+            reason=f"Default category of the bank's category {bank_category!r}, see"
+            " categorize.bank-categories in finance-tools.yml.",
+            candidates=[cat] + [c for c in proposal.candidates if c != cat],
+            bank_category=bank_category,
+        )
 
     def ask_feedback(
         self, feedback: Feedback, candidates: List[str], valid: bool
