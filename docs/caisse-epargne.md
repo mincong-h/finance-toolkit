@@ -44,7 +44,7 @@ Columns:
 | Informations complementaires | `Salaire Novembre-`                  | Not used                       |
 | Type operation               | `Carte bancaire`                     | Type, see below                |
 | Categorie                    | `Alimentation`                       | Type, see below                |
-| Sous categorie               | `Hyper/supermarche`                  | Not used                       |
+| Sous categorie               | `Hyper/supermarche`                  | Default category, see below    |
 | Debit                        | `-45,50`                             | Amount of an outgoing payment  |
 | Credit                       | `+3500,00`                           | Amount of an incoming payment  |
 | Date operation               | `14/11/2024`                         | Date                           |
@@ -77,3 +77,9 @@ The type of a transaction is guessed from the export, unless an auto-complete ru
 3. Otherwise, e.g. for an outgoing transfer (`Virement`), which can be an expense such as a rent, as
    well as a transfer to another account: expense for a checking account (`CHQ`), unknown (empty)
    for the other accounts.
+
+## Default Category
+
+The command `categorize` can propose a default category by the sub-category (`Sous categorie`) or
+the category (`Categorie`) of the bank, when Claude Code proposes none, e.g. for a label made of
+references only. See [Default Category of the Bank](categorize.md#default-category-of-the-bank).

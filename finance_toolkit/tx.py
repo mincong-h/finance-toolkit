@@ -194,6 +194,26 @@ class Configurator:
         return ExchangeRateConfig(watched_currencies=raw["watched-currencies"])
 
     @classmethod
+    def load_categorize(
+        cls, raw: Optional[Dict], categories: List[Category]
+    ) -> CategorizeConfig:
+        categorize_cfg = CategorizeConfig.load(raw)
+        names = {c.name for c in categories}
+        unknown = sorted(
+            {
+                cat
+                for defaults in categorize_cfg.bank_categories.values()
+                for cat in defaults.values()
+                if cat not in names
+            }
+        )
+        if unknown:
+            raise ValueError(
+                f"Unknown categories in categorize.bank-categories: {', '.join(unknown)}."
+            )
+        return categorize_cfg
+
+    @classmethod
     def parse_yaml(cls, path: Path) -> Configuration:
         data = yaml.safe_load(path.read_text())
         accounts = cls.load_accounts(data["accounts"])
@@ -203,6 +223,7 @@ class Configurator:
         download_dir = Path(data["download-dir"]).expanduser()
         root_dir = path.parent
         exchange_rate_cfg = cls.load_exchange_rates(data["exchange-rate"])
+        categorize_cfg = cls.load_categorize(data.get("categorize"), categories)
         return Configuration(
             accounts=accounts,
             categories=categories,
@@ -211,7 +232,7 @@ class Configurator:
             download_dir=download_dir,
             root_dir=root_dir,
             exchange_rate_cfg=exchange_rate_cfg,
-            categorize_cfg=CategorizeConfig.load(data.get("categorize")),
+            categorize_cfg=categorize_cfg,
             cfg_path=path,
         )
 

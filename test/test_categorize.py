@@ -16,6 +16,7 @@ from finance_toolkit.categorize import (
     RULE_SCHEMA,
     RULE_TASK,
     SCHEMA,
+    BankDetails,
     Categorization,
     CategorizeError,
     Rule,
@@ -1230,17 +1231,134 @@ def test_categorize_with_details_of_downloads(root, capsys):
     )
 
 
+# The transaction of the downloaded file, whose bank's categories are "Alimentation" and
+# "Restaurant"
+CAFE = "2024-11-19  jdupont-CEP-LVR  CB CAFÉ DU MARCHÉ FACT 191124  -3.5"
+NO_MERCHANT = {
+    "action": "none",
+    "reason": "The label names no merchant.",
+    "candidates": ["food/supermarket", "food/restaurant"],
+}
+
+
+def with_bank_categories(root: Path, defaults: str) -> None:
+    """Copy the downloaded file of the bank, give default categories to its categories, and
+    keep only its transaction of a café uncategorized."""
+    shutil.copy(
+        Path(__file__).parent / "download" / "12345678_01112024_30112024.csv",
+        root.parent / "download",
+    )
+    with (root / "finance-tools.yml").open("a") as f:
+        f.write(
+            f"""
+categorize:
+  bank-categories:
+    "Caisse d'Epargne":
+{defaults}"""
+        )
+    write_tx(
+        root,
+        HEADER
+        + "2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,unknown,unknown\n",
+    )
+
+
+def test_categorize_with_default_category(root, capsys):
+    # Given a default category for the sub-category of the bank
+    with_bank_categories(root, "      Restaurant: food/restaurant\n")
+    user = FakeUser("")
+
+    # When the agent proposes none
+    categorize(load(root), agent=FakeAgent(NO_MERCHANT), ask=user)
+
+    # Then the default category is proposed instead, without rule, and saved once accepted
+    assert user.questions == [ACCEPT]
+    assert (
+        f"""\
+No proposal:
+  Reason:      The label names no merchant.
+Default categorization:
+  Type:        expense
+  Category:    food/restaurant
+  Reason:      Default category of the bank's category 'Restaurant', see
+               categorize.bank-categories in finance-tools.yml.
+  Categorizes 1 transaction(s):
+    {CAFE}
+Saved: 1 transaction(s) categorized, without rule.
+"""
+        in capsys.readouterr().out
+    )
+    assert read_tx(root) == (
+        HEADER
+        + "2024-11-19,CB CAFÉ DU MARCHÉ FACT 191124,-3.5,EUR,expense,food,restaurant\n"
+    )
+
+
+def test_categorize_with_default_category_first_in_candidates(root, capsys):
+    with_bank_categories(root, "      Alimentation: food/restaurant\n")
+
+    # When the user chooses another category than the default one
+    categorize(load(root), agent=FakeAgent(NO_MERCHANT), ask=FakeUser("c", "", "s"))
+
+    # Then the default category, of the category of the bank, is the first candidate
+    out = capsys.readouterr().out
+    assert (
+        "  Reason:      Default category of the bank's category 'Alimentation'" in out
+    )
+    assert (
+        """\
+  1. food/restaurant
+     Meals in restaurants, cafés and bars. Not the groceries.
+  2. food/supermarket
+"""
+        in out
+    )
+
+
+def test_categorize_without_default_category_for_a_proposal(root, capsys):
+    with_bank_categories(root, "      Restaurant: food/supermarket\n")
+    proposal = {
+        "action": "categorize",
+        "type": "expense",
+        "cat": "food/restaurant",
+        "reason": "Café du Marché is a café.",
+    }
+
+    categorize(load(root), agent=FakeAgent(proposal), ask=FakeUser(""))
+
+    # Then the categorization proposed by the agent takes precedence over the default one
+    out = capsys.readouterr().out
+    assert "Default categorization:" not in out
+    assert "  Category:    food/restaurant\n" in out
+    assert read_tx(root).endswith(",expense,food,restaurant\n")
+
+
+def test_categorize_without_default_category_for_the_category_chosen(root, capsys):
+    with_bank_categories(root, "      Restaurant: food/restaurant\n")
+    agent = FakeAgent(NO_MERCHANT, NO_MERCHANT)
+    user = FakeUser("c", "food/supermarket", "Groceries.", "q")
+
+    categorize(load(root), agent=agent, ask=user)
+
+    # Then the category chosen by the user is not replaced by the default one
+    assert user.questions == [ACCEPT, category_question(2), EXPLANATION, FEEDBACK]
+    assert capsys.readouterr().out.count("Default categorization:") == 1
+
+
 def test_download_details(cfg):
     cfg.accounts.append(CaisseEpargneAccount("LVR", "jdupont-CEP-LVR", "12345678"))
 
     details = download_details(cfg)
 
+    # With the categories of the bank, the most specific first
     assert details[
         ("jdupont-CEP-LVR", "2024-11-09", "VIR INST Employeur SA", 3500.0)
-    ] == (
-        "Libelle simplifie: EMPLOYEUR SA; Reference: REF123456;"
+    ] == BankDetails(
+        text="Libelle simplifie: EMPLOYEUR SA; Reference: REF123456;"
         " Informations complementaires: Salaire Novembre-; Type operation: Virement recu;"
-        " Categorie: Revenus et rentrees d'argent; Sous categorie: Salaires"
+        " Categorie: Revenus et rentrees d'argent; Sous categorie: Salaires",
+        company="Caisse d'Epargne",
+        categories=["Salaires", "Revenus et rentrees d'argent"],
     )
 
 
@@ -2478,3 +2596,69 @@ def test_categorize_config(root, sample):
         command=str(Path.home() / "bin" / "claude")
     )
     assert cfg.cfg_path == root / "finance-tools.yml"
+
+
+def test_categorize_config_bank_categories(root):
+    with (root / "finance-tools.yml").open("a") as f:
+        f.write(
+            """
+categorize:
+  bank-categories:
+    "Caisse d'Epargne":
+      Alimentation: food/supermarket
+      Restaurant: food/restaurant
+    Boursorama:
+"""
+        )
+
+    categorize_cfg = load(root).categorize_cfg
+
+    assert categorize_cfg.bank_categories == {
+        "Caisse d'Epargne": {
+            "Alimentation": "food/supermarket",
+            "Restaurant": "food/restaurant",
+        },
+        "Boursorama": {},
+    }
+    # The most specific category of the bank first, e.g. its sub-category
+    company = "Caisse d'Epargne"
+    assert categorize_cfg.default_category(company, ["Restaurant", "Alimentation"]) == (
+        "Restaurant",
+        "food/restaurant",
+    )
+    assert categorize_cfg.default_category(company, ["Snack", "Alimentation"]) == (
+        "Alimentation",
+        "food/supermarket",
+    )
+    assert categorize_cfg.default_category(company, ["Snack", "Loisirs"]) is None
+    assert categorize_cfg.default_category("Boursorama", ["Restaurant"]) is None
+    assert categorize_cfg.default_category("", []) is None
+
+
+@pytest.mark.parametrize(
+    "section, error",
+    [
+        (
+            "  bank-categories:\n    Bank:\n      Restaurant: food/cafe\n"
+            "      Bar: food/cafe\n      Snack: food/snack\n",
+            "Unknown categories in categorize.bank-categories: food/cafe, food/snack.",
+        ),
+        (
+            "  bank-categories:\n    - food/restaurant\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " category of the bank, by company.",
+        ),
+        (
+            "  bank-categories:\n    Bank: food/restaurant\n",
+            "Invalid categorize.bank-categories: expected the default categories by"
+            " category of the bank, by company.",
+        ),
+    ],
+)
+def test_categorize_config_invalid_bank_categories(root, section, error):
+    with (root / "finance-tools.yml").open("a") as f:
+        f.write(f"\ncategorize:\n{section}")
+
+    with pytest.raises(ValueError) as e:
+        load(root)
+    assert str(e.value) == error

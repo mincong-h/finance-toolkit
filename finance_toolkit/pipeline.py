@@ -1,7 +1,7 @@
 import logging
 from abc import ABCMeta, abstractmethod
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pandas as pd
 from pandas import DataFrame
@@ -37,6 +37,13 @@ class Pipeline(metaclass=ABCMeta):
 
 
 class TransactionPipeline(Pipeline, metaclass=ABCMeta):
+    # Company of the bank, as in the configuration of the accounts, e.g. "Caisse d'Epargne"
+    COMPANY = ""
+    # Columns of the categories given by the bank in the downloaded files, the most specific
+    # first, e.g. the sub-category, then the category. See `categorize.bank-categories` in the
+    # configuration.
+    BANK_CATEGORY_COLUMNS: List[str] = []
+
     def run(self, source: Path, summary: Summary, month: Optional[str] = None) -> None:
         """
         Run pipeline

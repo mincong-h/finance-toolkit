@@ -130,6 +130,12 @@ auto-complete:
 #
 # categorize:
 #   command: claude  # the executable of Claude Code, default: claude
+#   # The default category of a transaction by the category given by its bank, by
+#   # company, proposed when Claude Code proposes none, e.g. for a label made of
+#   # references only. Only Caisse d'Epargne gives its categories for now.
+#   bank-categories:
+#     "Caisse d'Epargne":
+#       Restauration rapide: food/restaurant
 
 # Download Directory
 # ------------------

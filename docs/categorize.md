@@ -213,6 +213,50 @@ one. A categorization giving another category is rejected.
 You can answer again after the next answer of the agent, e.g. give more information after
 choosing the category: the agent gets all your answers for the transaction.
 
+## Default Category of the Bank
+
+Some labels name no merchant, e.g. `CB P0042 FACT 140326`, made of references only: the agent
+then proposes no category. Yet some banks give their own category in the downloaded file, e.g.
+the sub-category `Restauration rapide` (fast food) of Caisse d'Epargne. You can give a default
+category to each category of the bank in `finance-tools.yml`:
+
+```yaml
+categorize:
+  # The default category of a transaction by the category given by its bank, by company.
+  bank-categories:
+    "Caisse d'Epargne":
+      Restauration rapide: food/restaurant
+      Hyper/supermarche: food/supermarket
+```
+
+When the agent proposes no valid categorization, the command proposes the default category
+instead, without rule. Accept it, or choose another category: the default category is the first
+of the candidates.
+
+```text
+No proposal:
+  Reason:      The label "CB P0042 FACT 140326" names no merchant, and the simplified label
+               "P0042" is only a reference.
+Default categorization:
+  Type:        expense
+  Category:    food/restaurant
+  Reason:      Default category of the bank's category 'Restauration rapide', see
+               categorize.bank-categories in finance-tools.yml.
+  Categorizes 1 transaction(s):
+    2026-03-14  jdupont-CEP-LVR  CB P0042 FACT 140326  -9.9
+Accept the category (y), choose another category (c), give more information (i), skip (s) or quit (q)? [Y/c/i/s/q]:
+Saved: 1 transaction(s) categorized, without rule.
+```
+
+- The keys are the categories of the bank, the most specific first: for Caisse d'Epargne, the
+  sub-category (`Sous categorie`), then the category (`Categorie`), e.g. `Alimentation`. The
+  values are categories of `finance-tools.yml`.
+- The type is the one of the transaction, or `expense` if it has none.
+- The categories of the bank come from the downloaded files still in the download directory.
+- No default category replaces a categorization proposed by the agent, nor the category that you
+  choose.
+- Only Caisse d'Epargne gives its categories for now.
+
 ## After `move`
 
 When the command `move` imports uncategorized transactions, it asks whether to categorize them
@@ -299,6 +343,9 @@ categorize:
   # The executable of Claude Code. Default: claude.
   command: /usr/local/bin/claude
 ```
+
+See also [the default categories of the bank](#default-category-of-the-bank), in the same
+section.
 
 ## Privacy
 
