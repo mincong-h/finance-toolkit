@@ -108,6 +108,10 @@ def test_update_rates_ignores_the_base_currency(cfg, website):
         (CNY.replace("7,8264", "n.c."), "Unexpected content"),
         (CNY.replace("2024-01-02", "02/01/2024"), "Unexpected content"),
         (CNY.replace("2024-01-02", "2024-01-03"), "Unexpected content"),
+        (CNY.replace("A;2024-01-02;", "A;;"), "missing date"),
+        (CNY.replace("7,8264", "0"), "invalid rate 0.0 on 2024-01-02"),
+        (CNY.replace("7,8264", "-7,8264"), "invalid rate -7.8264 on 2024-01-02"),
+        (CNY.replace("7,8264", "inf"), "invalid rate inf on 2024-01-02"),
         (HEADER, "No exchange rate"),
     ],
 )
