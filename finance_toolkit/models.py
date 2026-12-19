@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import List, Set, Dict, Optional, Pattern, Tuple
+from typing import List, Set, Dict, Optional, Pattern, Tuple, Union
 
 from .account import Account
 
@@ -252,7 +252,7 @@ class Summary:
     def add_target(self, target: Path) -> None:
         self.targets.add(target)
 
-    def add_source(self, source: Path) -> None:
+    def add_source(self, source: Union[Path, str]) -> None:  # path or URL
         self.sources.add(source)
 
     def __repr__(self) -> str:

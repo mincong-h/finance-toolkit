@@ -16,6 +16,7 @@ CURRENT_USAGE = """Usage:
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
   finance-toolkit [options] move [--month YYYY-MM]
+  finance-toolkit [options] update-rates
   finance-toolkit --version"""
 
 CURRENT_HELP = f"""\
@@ -33,6 +34,8 @@ Arguments:
                       base currency is euro (EUR) and cannot be changed for now.
   merge               Merge staging data.
   convert-and-merge   Running the 'convert' and 'merge' commands sequentially.
+  update-rates        Download the latest exchange rates of the watched currencies from the Bank of
+                      France. Run it before 'convert'. See docs/exchange-rate.md.
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).

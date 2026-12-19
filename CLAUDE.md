@@ -91,12 +91,14 @@ pre-commit install
 - `finance_toolkit/account.py` - Base `Account` class and generic account types (DegiroAccount, OctoberAccount)
 - `finance_toolkit/pipeline.py` - Base pipeline classes and `AccountParser`
 - `finance_toolkit/exchange_rate.py` - Currency conversion pipelines
+- `finance_toolkit/webstat.py` - Download of the exchange rates from the Bank of France (`update-rates`)
 
 ### Data Flow
 
 1. **move**: Downloads in `$DOWNLOAD_DIR` -> matched by account patterns -> processed by transaction/balance pipelines -> output to `$FINANCE_ROOT/{YYYY-MM}/` (transactions) and `$FINANCE_ROOT/balance.*.csv` (balances)
-2. **convert**: Converts non-EUR balances to EUR using exchange rates
-3. **merge**: Aggregates all monthly transaction files into `total.csv` and balance files into `balance.csv`
+2. **update-rates**: Downloads the exchange rates of the watched currencies from the Bank of France -> `$FINANCE_ROOT/exchange-rate.csv`
+3. **convert**: Converts non-EUR balances to EUR using exchange rates
+4. **merge**: Aggregates all monthly transaction files into `total.csv` and balance files into `balance.csv`
 
 ### Configuration
 

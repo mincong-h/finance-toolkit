@@ -45,19 +45,11 @@ class ExchangeRatePipeline(Pipeline, metaclass=ABCMeta):
             names=[self.extract_code(u) for u in unit_str.split(";")]
         )
         rate_df = rate_df[['Date'] + self.cfg.exchange_rate_currencies]
-        rate_df = rate_df.sort_values(by=['Date'], ascending=True)
-        today = get_today()
-        while rate_df.iloc[-1]['Date'] < today:
-            rate_df = rate_df.append({'Date': rate_df.iloc[-1]['Date'] + pd.DateOffset(1)},
-                                     ignore_index=True)
 
         target = self.cfg.exchange_rate_csv_path
         summary.add_source(csv)
         summary.add_target(target)
-
-        logging.debug(f"Saving exchange rates to {target}")
-        logging.debug(rate_df.tail())
-        rate_df.to_csv(target, index=False, date_format="%Y-%m-%d")
+        save_exchange_rates(rate_df, target)
 
     def extract_code(self, s: str) -> str:
         match = re.search(r'\((\w+)\)', s)
@@ -69,6 +61,25 @@ class ExchangeRatePipeline(Pipeline, metaclass=ABCMeta):
 
 def get_today():  # faciliate testing
     return datetime.today()
+
+
+def save_exchange_rates(rate_df: DataFrame, target: Path) -> None:
+    """
+    Save the exchange rates to a CSV file, replacing the existing ones. The dates are extended until
+    today, without rates: the latest ones are used when converting balances.
+
+    :param rate_df: the column "Date", and one column per currency
+    :param target: the CSV file to write
+    """
+    rate_df = rate_df.sort_values(by=['Date'], ascending=True)
+    today = get_today()
+    while rate_df.iloc[-1]['Date'] < today:
+        rate_df = rate_df.append({'Date': rate_df.iloc[-1]['Date'] + pd.DateOffset(1)},
+                                 ignore_index=True)
+
+    logging.debug(f"Saving exchange rates to {target}")
+    logging.debug(rate_df.tail())
+    rate_df.to_csv(target, index=False, date_format="%Y-%m-%d")
 
 
 class ConvertBalancePipeline(Pipeline, metaclass=ABCMeta):

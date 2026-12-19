@@ -1,12 +1,6 @@
 # Exchange Rate
 
-The exchange rate information is downloaded from the Bank of France. The file format is
-
-```
-Webstat_Export_{YYYYMMDD}.csv
-```
-
-where `YYYY` is the year in 4 digits, the `MM` is the month in 2 digits, and `DD` is the day of the month in 2 digits. Finance Toolkit performs cleanup for the data internally and the final results are stored in CSV in the following structure:
+The exchange rate information is downloaded from the Bank of France with the command `finance-toolkit update-rates`, see [below](#update-the-exchange-rate-table). Finance Toolkit performs cleanup for the data internally and the final results are stored in CSV in the following structure:
 
 ```
 Date,USD,CNY
@@ -56,9 +50,30 @@ This is not yet supported.
 
 ### Update the Exchange-Rate Table
 
-Updating the exchange-rate table `${FINANCE_DATA}/exchange-rate.csv` is done in two steps:
-  1. Download the CSV file from the website of the Bank of France **manually**. For example, you can search ["taux de change quotidien site:banque-france.fr"](https://duckduckgo.com/?q=taux+de+change+quotidien+site%253Abanque-france.fr) on DuckDuckGo.
-  2. Run the command `finance-toolkit move` which scans the download directory and adds the data into the finance database.
+Run the command `finance-toolkit update-rates`. It downloads the rates of the watched currencies from [Webstat](https://webstat.banque-france.fr/), the statistical portal of the Bank of France, and saves them to `${FINANCE_ROOT}/exchange-rate.csv`. No account or API key is needed.
+
+```
+$ finance-toolkit update-rates
+$$$ Summary $$$
+---------------
+2 files done (action: download).
+---------------
+Sources:
+- https://webstat.banque-france.fr/export/csv/fr/catalogue/exr/EXR.D.CNY.EUR.SP00.A
+- https://webstat.banque-france.fr/export/csv/fr/catalogue/exr/EXR.D.USD.EUR.SP00.A
+Targets:
+- /finance-data/exchange-rate.csv
+Finished.
+Latest rates:
+- 1 EUR = 1.0921 USD (2024-01-05)
+- 1 EUR = 7.813 CNY (2024-01-05)
+```
+
+The whole table is replaced, since Webstat provides the full history. If the rates of any currency cannot be downloaded, the existing table is left unchanged.
+
+Then, run `finance-toolkit convert-and-merge` to convert the balances with the new rates.
+
+Alternatively, a file `Webstat_Export_{YYYYMMDD}.csv` downloaded manually, in the format having one column per currency, is still imported from the download directory by the command `finance-toolkit move`.
 
 Note that the exchange rates are usually delayed for a few days: as of day D, the latest available rate is the value of the day before (D-1) for Tuesday, Wednesday, Thursday, Friday, and Saturday; and the latest available rate is the value of the last Friday for Sunday (D-2) and Monday (D-3). Finance Toolkit temporarily relies on the latest exchange rate as the value for day D. Then, it will be corrected during the next run once the exchange rate of day D is available.
 

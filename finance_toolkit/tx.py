@@ -19,6 +19,7 @@ from .bnp import BnpAccount
 from .categorize import offer_to_categorize
 from .boursorama import BoursoramaAccount
 from .caisse_epargne import CaisseEpargneAccount, CaisseEpargneTransactionPipeline
+from .exchange_rate import save_exchange_rates
 from .fortuneo import FortuneoAccount
 from .models import (
     CategorizeConfig,
@@ -32,6 +33,7 @@ from .models import (
 from .pipeline import AccountParser
 from .pipeline_factory import PipelineFactory
 from .revolut import RevolutAccount
+from .webstat import download_rates, series_url
 
 
 # Keys of the banks giving their categories in the downloaded files, see
@@ -376,6 +378,29 @@ def convert(cfg: Configuration):
                 result.path, summary
             )
     print(summary)
+
+
+def update_rates(cfg: Configuration):
+    """
+    Download the exchange rates of the watched currencies from the Bank of France, and save them
+    into the finance folder. Nothing is saved if the rates of any currency cannot be downloaded.
+    """
+    base = cfg.exchange_rate_cfg.base_currency
+    currencies = [c for c in cfg.exchange_rate_currencies if c != base]
+    rate_df = download_rates(currencies)
+    save_exchange_rates(rate_df, cfg.exchange_rate_csv_path)
+
+    summary = Summary(cfg, action="download")
+    for currency in currencies:
+        summary.add_source(series_url(currency))
+    summary.add_target(cfg.exchange_rate_csv_path)
+    print(summary)
+
+    # Rates are published on working days only: show how recent they are
+    print("Latest rates:")
+    for currency in currencies:
+        latest = rate_df.dropna(subset=[currency]).iloc[-1]
+        print(f"- 1 {base} = {latest[currency]} {currency} ({latest['Date']:%Y-%m-%d})")
 
 
 def merge(cfg: Configuration):

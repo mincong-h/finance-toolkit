@@ -9,6 +9,7 @@ Usage:
   finance-toolkit [options] convert-and-merge
   finance-toolkit [options] merge
   finance-toolkit [options] move [--month YYYY-MM]
+  finance-toolkit [options] update-rates
   finance-toolkit --version
 
 Arguments:
@@ -20,6 +21,8 @@ Arguments:
                       base currency is euro (EUR) and cannot be changed for now.
   merge               Merge staging data.
   convert-and-merge   Running the 'convert' and 'merge' commands sequentially.
+  update-rates        Download the latest exchange rates of the watched currencies from the Bank of
+                      France. Run it before 'convert'. See docs/exchange-rate.md.
 
 Options:
   --finance-root FOLDER    Folder where the configuration file is stored (default: $HOME/finances).
@@ -39,8 +42,9 @@ from docopt import docopt
 
 from .agent import AgentError
 from .categorize import CategorizeError, categorize
-from .tx import Configurator, merge, move, convert
+from .tx import Configurator, merge, move, convert, update_rates
 from .version import version_string
+from .webstat import WebstatError
 
 import logging
 
@@ -97,6 +101,8 @@ def main():
         run(args, cfg, month)
     except (AgentError, CategorizeError) as e:
         sys.exit(f"Failed to categorize the transactions: {e}")
+    except WebstatError as e:
+        sys.exit(f"Failed to update the exchange rates: {e}")
 
 
 def run(args, cfg, month):
@@ -112,6 +118,8 @@ def run(args, cfg, month):
         move(cfg, month)
     elif args["convert"]:
         convert(cfg)
+    elif args["update-rates"]:
+        update_rates(cfg)
     elif args["cm"] or args["convert-and-merge"]:
         convert(cfg)
         merge(cfg)
