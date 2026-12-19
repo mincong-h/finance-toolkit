@@ -12,6 +12,7 @@ from typing import List
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+import numpy as np
 import pandas as pd
 from pandas import DataFrame, Series
 
@@ -76,6 +77,14 @@ def parse_rates(content: bytes, currency: str) -> Series:
         )
         df["time_period"] = pd.to_datetime(df["time_period"], format="%Y-%m-%d")
         rates = df.set_index("time_period", verify_integrity=True)["obs_value"]
+        if rates.index.hasnans:
+            raise ValueError("missing date")
+        # Balances are divided by the rates. A missing rate is valid, e.g. on weekends.
+        invalid = rates[(rates <= 0) | np.isinf(rates)]
+        if not invalid.empty:
+            raise ValueError(
+                f"invalid rate {invalid.iloc[0]} on {invalid.index[0]:%Y-%m-%d}"
+            )
     except ValueError as e:
         raise WebstatError(f"Unexpected content in {series_url(currency)}: {e}")
     if rates.isna().all():
