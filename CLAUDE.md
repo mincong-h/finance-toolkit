@@ -18,6 +18,16 @@ branch names, PR titles and descriptions, or review comments.
 - Before committing, pushing, or publishing a PR, check the diff, the commit messages, and the PR
   description for personal data. Once pushed, the data stays in the history of the PR.
 
+## Scope: Code Here, Data Elsewhere
+
+This repository holds only the code of a general-purpose command-line tool that imports, converts,
+and merges transaction history.
+
+- **Belongs here:** parsers, pipelines, commands, docs, and made-up examples and test data.
+- **Stays in `$FINANCE_ROOT`:** everything the tool reads or writes, such as exports, transactions,
+  balances, and the real configuration. Never commit it here, even temporarily.
+- **Belongs in neither:** reports, charts, and investment analysis. Keep them out of this tool.
+
 ## Build and Development Commands
 
 ```bash
